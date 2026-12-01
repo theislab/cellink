@@ -18,6 +18,7 @@
 :maxdepth: 1
 
 installation.md
+genotypes.md
 tutorials/index.md
 api/index.md
 changelog.md

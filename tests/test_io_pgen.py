@@ -1,4 +1,5 @@
 import shutil
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -108,3 +109,57 @@ def test_psam_sample_count_must_match_pgen(tmp_path):
     Path(f"{base}.psam").write_text("#IID\tSEX\nS0\tNA\n")
     with pytest.raises(ValueError, match="lists 1 samples"):
         stream_pgen_to_zarr(f"{base}.pgen", str(tmp_path / "short.zarr"))
+
+
+# made with plink2 --vcf multiallelic.vcf --make-pgen: v2 is C>T,G, and S3 has no call at v3
+_MULTI = str(DATA / "multiallelic")
+_MULTI_SPLIT = np.array([[0, 1, 2, 0], [1, 1, 0, 0], [0, 1, 2, 0], [2, 0, 1, np.nan]], dtype=np.float32).T
+
+
+def _dense(X):
+    X = X.toarray() if hasattr(X, "toarray") else X
+    return np.asarray(X.compute() if hasattr(X, "compute") else X)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {},
+        {"genotype_encoding": "int8"},
+        {"genotype_encoding": "dosage"},
+        {"hard_call_threshold": 0.5},
+        {"sparse": True},
+    ],
+)
+def test_multiallelic_pgen_records_are_split(tmp_path, kwargs):
+    out = tmp_path / "multi.zarr"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)  # the missing call at v3
+        returned = stream_pgen_to_zarr(_MULTI, str(out), return_adata=True, **kwargs)
+    for adata in (returned, read_pgen_zarr(out)):
+        np.testing.assert_array_equal(_dense(adata.X), _MULTI_SPLIT)
+        assert list(adata.var_names) == ["v1", "v2_T", "v2_G", "v3"]
+        assert list(adata.var["a1"].astype(str)) == ["G", "T", "G", "A"]
+        assert list(adata.var["snp_id"].astype(str)) == ["v1", "v2", "v2", "v3"]
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"genotype_encoding": "int8", "chunk_variants": 1}, {"sparse": True, "chunk_variants": 1}, {"chunk_variants": 4}],
+)
+def test_multiallelic_pgen_records_are_split_across_blocks_and_files(tmp_path, kwargs):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        adata = stream_pgen_to_zarr([_MULTI, _MULTI], str(tmp_path / "two.zarr"), return_adata=True, **kwargs)
+    np.testing.assert_array_equal(_dense(adata.X), np.hstack([_MULTI_SPLIT, _MULTI_SPLIT]))
+    assert adata.n_vars == 8
+
+
+def test_multiallelic_pgen_records_are_dropped_or_rejected(tmp_path):
+    with pytest.warns(UserWarning, match="Dropped 1 records with more than one ALT allele"):
+        adata = stream_pgen_to_zarr(_MULTI, str(tmp_path / "drop.zarr"), multiallelic="drop", return_adata=True)
+    assert list(adata.var_names) == ["v1", "v3"]
+    np.testing.assert_array_equal(_dense(adata.X), _MULTI_SPLIT[:, [0, 3]])
+    with pytest.raises(ValueError, match="1 records have more than one ALT allele"):
+        stream_pgen_to_zarr(_MULTI, str(tmp_path / "error.zarr"), multiallelic="error")
+    assert not (tmp_path / "error.zarr").exists()

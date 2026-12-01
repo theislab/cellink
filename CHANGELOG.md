@@ -8,6 +8,69 @@ and this project adheres to [Semantic Versioning][].
 [keep a changelog]: https://keepachangelog.com/en/1.0.0/
 [semantic versioning]: https://semver.org/spec/v2.0.0.html
 
+## [0.3.0]
+
+Imputed dosages are kept, or called with a PLINK-style hard-call threshold. Records with several ALT alleles are split
+into one biallelic record per ALT allele. The documentation page "Genotypes: hard calls, dosages and multi-allelic
+variants" describes both.
+
+### Added
+
+- `io.stream_pgen_to_zarr(..., genotype_encoding="dosage")` stores the imputed ALT dosages of a PGEN as float32, with
+  `nan` for missing calls, for association tests on dosages.
+- `hard_call_threshold` in `io.stream_pgen_to_zarr`, `io.write_zarr_hd`, `io.from_sgkit_dataset`
+  and `io.read_sgkit_zarr` calls genotypes from dosages as PLINK 2's `--hard-call-threshold` does: a
+  dosage within the threshold of 0, 1 or 2 becomes that genotype, one further away a missing call. PLINK 2's default
+  is 0.1; 0.5 calls every dosage.
+- `io.from_sgkit_dataset(..., X_field="GP", hard_call=False)` (and `io.read_sgkit_zarr`) returns the expected ALT
+  dosage from the genotype probabilities. Before, `hard_call` was ignored.
+- `hard_call_threshold` in `io.to_plink` (default 0.1, PLINK 2's default) and in `io.to_pgen` with `dosages=False`.
+- `pp.multiallelic_sites` marks variants at multi-allelic sites split into biallelic records (several records at
+  one position).
+- `multiallelic` in `io.from_sgkit_dataset`, `io.read_sgkit_zarr` and `io.stream_pgen_to_zarr`, and `--multiallelic`
+  in `cellink-pgen`: records with several ALT alleles are split into one biallelic record per ALT allele
+  (`"split"`, the default), dropped with a warning (`"drop"`) or rejected (`"error"`).
+
+### Changed
+
+- The 2-bit and int8 stores of `io.stream_pgen_to_zarr` keep PLINK's hard calls as written in the PGEN; calls without
+  a hard call stay missing. Before, the 2-bit store filled them with the imputed dosage rounded to the nearest
+  integer, without a threshold. `hard_call_threshold=0.5` calls every dosage as before.
+- `io.write_zarr_hd` (and `io.write_hd`) writes a `G.X` that holds imputed dosages unencoded, keeping them, with a
+  warning, instead of rounding them into the 2-bit store. Pass `hard_call_threshold` to store genotypes called from
+  them as 2-bit calls.
+- `io.to_plink`, and `io.to_pgen` with `dosages=False`, call dosages with `hard_call_threshold` (default 0.1): a dosage
+  further than 0.1 from 0, 1 and 2 is written as missing. Before, every dosage was rounded to the nearest genotype;
+  `hard_call_threshold=0.5` does that. Tools that export genotypes this way (`tl.external.run_tensorqtl` without
+  `use_python_api`, `run_jaxqtl`, `run_saigeqtl`, `calculate_ld`, `calculate_pcs` and the LDSC steps from HiData) take
+  it through `plink_export_kwargs`.
+- `io.from_sgkit_dataset` and `io.read_sgkit_zarr` split records with more than one ALT allele into one biallelic
+  record per ALT allele, counting that allele from `GT`, its own `DS` value or `GP`. Before, `X` counted all their
+  ALT alleles together.
+- `io.stream_pgen_to_zarr` splits PGEN records with more than one ALT allele the same way, reading each ALT allele
+  with pgenlib. Before, they were read without their allele counts, so `X` counted all their ALT alleles together.
+- `validate` fails on variants with several ALT alleles in `a1` and warns about multi-allelic sites split into
+  biallelic records.
+
+### Fixed
+
+- `io.read_sgkit_zarr` and `io.from_sgkit_dataset` read `X_field="GP"` from the VCF `GP` field as vcf2zarr writes it
+  (`call_GP`), and `X_field="DS"` from the dosages of an sgkit BGEN dataset (`call_dosage`). Before, both failed.
+- With `X_field="GP"`, a call without genotype probabilities is `nan`. Before, the most likely genotype made it 0.
+- An `X_field` whose data the dataset does not hold raises a `ValueError` naming it. Before, a warning was followed
+  by an unrelated AnnData error.
+
+### Deprecated
+
+- `keep_multiallelic` in `io.from_sgkit_dataset`, `io.read_sgkit_zarr` and `io.read_plink` has no effect, with a
+  `FutureWarning`: split records hold their own ALT allele in `a1`.
+
+### Removed
+
+- `io.read_bgen` raises a `NotImplementedError` pointing to PLINK 2. It read BGEN files with sgkit, whose BGEN reader
+  is released for zarr 2 only, so it failed with the zarr 3 that cellink needs. Convert BGEN files to PGEN with
+  `plink2 --bgen file.bgen ref-first --sample file.sample --make-pgen` and read them with `io.stream_pgen_to_zarr`.
+
 ## [0.2.0]
 
 cellink works on `HiData` from the [HiData](https://github.com/theislab/hidata) package, which continues DonorData

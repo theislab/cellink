@@ -9,6 +9,7 @@ from anndata import AnnData
 
 from cellink._core.data_fields import DAnn, VAnn
 
+from ._codecs import check_hard_call_threshold, hard_calls
 from ._plink import _dense_block, write_plink1
 
 logging.basicConfig(
@@ -136,6 +137,7 @@ def to_plink(
     a1: str = VAnn.a1,
     variant_chunk_size: int | None = None,
     donor_sex_map: dict | None = None,
+    hard_call_threshold: float = 0.1,
 ) -> None:
     """
     Export genotype data from an AnnData object to PLINK1 binary format (.bed, .bim, .fam).
@@ -181,6 +183,12 @@ def to_plink(
         and numeric columns with only 0 and 1 are read as 1=male, 0=female, the
         coding of :func:`cellink.resources.get_onek1k`. Pass ``{0: 0, 1: 1}`` for
         a PLINK-coded column without females.
+    hard_call_threshold : float, default 0.1
+        PLINK 1 binary files hold hard calls only. A dosage within this distance of 0, 1
+        or 2 is written as that genotype, one further away as missing, as PLINK 2 does when
+        it writes a `.bed` (its default is 0.1). Must lie in [0, 0.5]; 0.5 writes every
+        dosage as its nearest genotype. A warning reports how many dosages were called and
+        how many became missing.
 
     Returns
     -------
@@ -196,8 +204,8 @@ def to_plink(
       the same `.X`, `a0`, `a1` and variant index. Files with REF in column 5 are
       read with :func:`cellink.io.read_plink` and ``count_a1=False``.
     - The `.bed` file is written variant-major (``cellink.io._plink``).
-    - Non-integer dosages are rounded to the nearest hard call (with a warning); values
-      outside [0, 2] raise a ``ValueError``.
+    - Non-integer dosages are called with `hard_call_threshold`; values outside [0, 2]
+      raise a ``ValueError``. Use :func:`to_pgen` to keep dosages.
     - The phenotype column of the `.fam` file is written as missing.
     """
     if output_prefix is None:
@@ -223,7 +231,9 @@ def to_plink(
         }
     )
 
-    write_plink1(output_prefix, gdata.X, fam, bim, variant_chunk_size=variant_chunk_size)
+    write_plink1(
+        output_prefix, gdata.X, fam, bim, variant_chunk_size=variant_chunk_size, hard_call_threshold=hard_call_threshold
+    )
     logger.info(f"Wrote PLINK 1 binary files {output_prefix}.bed/.bim/.fam ({gdata.n_obs} x {gdata.n_vars})")
 
 
@@ -242,6 +252,7 @@ def to_pgen(
     dosages: bool | None = None,
     variant_chunk_size: int | None = None,
     donor_sex_map: dict | None = None,
+    hard_call_threshold: float = 0.1,
 ) -> None:
     """
     Export genotype data from an AnnData object to PLINK 2 binary format (.pgen, .pvar, .psam).
@@ -277,12 +288,17 @@ def to_pgen(
         written as `.pvar` ALT.
     dosages : bool, optional
         True writes every variant as dosages, False writes hard calls only (non-integer
-        values are rounded to the nearest call, with a warning). By default variants with
-        non-integer values are written as dosages and the others as hard calls.
+        values are called with `hard_call_threshold`). By default variants with non-integer
+        values are written as dosages and the others as hard calls; PLINK 2 then derives the
+        hard calls of dosage variants itself.
     variant_chunk_size : int, optional
         Number of variants written at once; by default about 16 million genotypes per chunk.
     donor_sex_map : dict, optional
         Mapping from the values of `gdata.obs[donor_sex]` to sex codes, as in :func:`to_plink`.
+    hard_call_threshold : float, default 0.1
+        With ``dosages=False``: a dosage within this distance of 0, 1 or 2 is written as that
+        genotype, one further away as missing, as PLINK 2 does (its default is 0.1). Must lie
+        in [0, 0.5]; 0.5 writes every dosage as its nearest genotype.
 
     Returns
     -------
@@ -303,6 +319,7 @@ def to_pgen(
         raise ImportError("to_pgen requires pgenlib. Install with:\n\n    pip install 'cellink-tools[pgen]'") from e
     if output_prefix is None:
         raise ValueError("`output_prefix` is required.")
+    check_hard_call_threshold(hard_call_threshold)
     output_prefix = str(output_prefix)
     if output_prefix.endswith(".pgen"):
         output_prefix = output_prefix[: -len(".pgen")]
@@ -318,7 +335,7 @@ def to_pgen(
         nonref_flags=False,
         dosage_present=dosages is not False,
     )
-    rounded = False
+    n_dosages = n_uncalled = 0
     try:
         for start in range(0, n_variants, variant_chunk_size):
             stop = min(start + variant_chunk_size, n_variants)
@@ -331,15 +348,12 @@ def to_pgen(
                     f"have values in [{observed.min()}, {observed.max()}]."
                 )
             calls = np.where(missing, 0.0, np.rint(block))
+            hard = np.where(missing, -9.0, calls)
             if dosages is False:
-                if not rounded and not np.array_equal(calls[~missing], observed):
-                    warnings.warn(
-                        "Non-integer dosages are rounded to the nearest hard call (0, 1, 2); "
-                        "pass dosages=None or True to keep them.",
-                        UserWarning,
-                        stacklevel=2,
-                    )
-                    rounded = True
+                called = hard_calls(block, hard_call_threshold)
+                n_dosages += int(np.count_nonzero((calls != block) & ~missing))
+                n_uncalled += int(np.count_nonzero(np.isnan(called) & ~missing))
+                hard = np.where(np.isnan(called), -9.0, called)
                 as_dosage = np.zeros(len(block), dtype=bool)
             elif dosages:
                 as_dosage = np.ones(len(block), dtype=bool)
@@ -353,7 +367,7 @@ def to_pgen(
                     run = np.where(run_missing, -9.0, block[lo:hi]).astype(np.float32)
                     writer.append_dosages_batch(np.ascontiguousarray(run))
                 else:
-                    run = np.where(run_missing, -9, calls[lo:hi]).astype(np.int8)
+                    run = hard[lo:hi].astype(np.int8)
                     writer.append_biallelic_batch(np.ascontiguousarray(run))
         writer.close()
     except BaseException:
@@ -365,6 +379,14 @@ def to_pgen(
             if os.path.exists(path):
                 os.remove(path)
         raise
+    if n_dosages:
+        warnings.warn(
+            f"dosages=False writes hard calls only: {n_dosages:,} non-integer dosages were called with "
+            f"hard_call_threshold={hard_call_threshold}, and {n_uncalled:,} of them, further from 0, 1 and 2, "
+            "are written as missing. Pass dosages=None or True to keep them.",
+            UserWarning,
+            stacklevel=2,
+        )
 
     pvar = pd.DataFrame(
         {

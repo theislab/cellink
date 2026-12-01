@@ -18,7 +18,7 @@
 # cellink bridges donor genotypes and single-cell profiles for end-to-end single-cell genetics
 
 cellink brings single-cell data together with the genomes of the donors the cells come from. It reads genotypes from
-VCF, PLINK, BGEN and PGEN files, keeps them paired with the cells of the same donors through every selection, and
+PLINK 2, PLINK 1 and VCF files, keeps them paired with the cells of the same donors through every selection, and
 runs genetic analyses on both. Established tools such as PLINK, tensorQTL, SAIGE-QTL, LDSC and MAGMA run directly on
 your data, and cellink takes care of the file formats and conventions each of them expects.
 
@@ -38,11 +38,17 @@ genotypes and expression always describe the same people.
 ```python
 import cellink as cl
 
-genotypes = cl.io.read_plink("cohort")
+cl.io.stream_pgen_to_zarr("cohort", "cohort_genotypes.zarr")
+genotypes = cl.io.read_pgen_zarr("cohort_genotypes.zarr")
 hd = cl.HiData(G=genotypes, C=adata, group_id="individual")
 hd = hd[..., hd.C.obs["cell_type"] == "CD4 T", :]
 cl.io.write_hd(hd, "cohort.hd.zarr")
 ```
+
+We recommend reading genotypes from PLINK 2 (PGEN) files, as above, and converting VCF or BGEN files with
+`plink2 --make-pgen` first. cellink also reads VCF and PLINK 1 files directly. The
+[genotypes page](https://cellink-docs.readthedocs.io/en/latest/genotypes.html) explains hard calls, dosages and
+multi-allelic variants.
 
 `HiData` is imported from the [HiData](https://github.com/theislab/hidata) package and is installed with cellink. The
 [HiData documentation](https://hidata.readthedocs.io) explains how these objects are built and stored, and

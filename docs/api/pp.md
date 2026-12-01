@@ -8,6 +8,7 @@
     :toctree: ../generated/
 
     pp.variant_qc
+    pp.multiallelic_sites
     pp.cell_level_obs_filter
     pp.group_level_obs_filter
     pp.group_level_var_filter

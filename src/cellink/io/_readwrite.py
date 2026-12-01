@@ -12,7 +12,7 @@ import zarr
 from hidata import HiData
 from mudata import MuData
 
-from cellink.io._codecs import Pack2Bit, to_genotype_codes
+from cellink.io._codecs import Pack2Bit, check_hard_call_threshold, hard_calls, to_genotype_codes
 from cellink.io._pgen import _lazy_matrix, _missing_to_nan
 
 warnings.filterwarnings(
@@ -219,8 +219,9 @@ def write_zarr_hd(
     path: str,
     x_chunks: tuple[int, int] | dict[str, tuple[int, int]] | None = None,
     genotype_encoding: Literal["2bit"] | None = "2bit",
+    hard_call_threshold: float | None = None,
 ) -> None:
-    """Write a HiData object to a Zarr store, with the genotypes in `G.X` stored as 2-bit calls.
+    """Write a HiData object to a Zarr store, with the genotype calls in `G.X` stored 2-bit packed.
 
     Parameters
     ----------
@@ -236,28 +237,30 @@ def write_zarr_hd(
         per axis. Only applies to a dense `X`; sparse matrices are unaffected.
     genotype_encoding : {"2bit", None}
         Storage of a dense `G.X`. ``None`` writes it unencoded, with its
-        values and dtype unchanged. ``"2bit"`` (default) stores it as 2-bit
-        packed genotype calls, four per byte; a variant chunk size not
+        values and dtype unchanged. ``"2bit"`` (default) stores genotype
+        calls 2-bit packed, four per byte; a variant chunk size not
         divisible by 4 is rounded up to the next multiple of 4, with a
         warning. Only `G.X` is affected: `obs`, `var`, `obsm`,
         `layers`, `uns`, `S` and `C` are written unchanged. With ``"2bit"``:
 
-        - Integer values 0, 1 and 2 are stored as they are. Negative
-          integers count as missing.
-        - Floating-point values, e.g. imputed dosages, are rounded to the
-          nearest integer, halves to even (0.5 becomes 0, 1.5 becomes 2).
-          NaN counts as missing.
-        - Missing values stay missing: stored as the 2-bit code 3.
-          :func:`cellink.io.read_zarr_hd` returns them as ``nan`` (and `G.X`
-          as float32); with ``backend="zarr"`` it returns the stored codes,
-          with -1 for missing.
-        - A warning reports how many non-integer values were rounded and
-          how many values are missing.
-        - Every value must round to 0, 1 or 2: integers 0-2, or floats in
-          [-0.5, 2.5). If any value lies outside, the whole `G.X` is written
-          unencoded, with its original values and dtype, and a warning.
-        - Continuous data inside [-0.5, 2.5) cannot be told apart from
-          dosages and is rounded. Pass ``None`` to keep such data unchanged.
+        - Calls 0, 1 and 2 (integers, or floats holding whole numbers) are
+          stored as they are. Negative integers and NaN count as missing.
+        - Missing values stay missing: stored as the 2-bit code 3, with a
+          warning reporting how many. :func:`cellink.io.read_zarr_hd` returns
+          them as ``nan`` (and `G.X` as float32); with ``backend="zarr"`` it
+          returns the stored codes, with -1 for missing.
+        - Imputed dosages (non-integer values in [0, 2]) are written
+          unencoded as floats, with a warning. With `hard_call_threshold`, the
+          genotypes called from them are stored as 2-bit calls.
+        - If any value lies outside the 0-2 genotype range, the whole `G.X` is
+          written unencoded, with its original values and dtype, and a warning.
+    hard_call_threshold : float, optional
+        With ``genotype_encoding="2bit"`` and dosages in `G.X`: call genotypes
+        as PLINK 2's ``--hard-call-threshold`` does. A dosage within this
+        distance of 0, 1 or 2 is stored as that genotype, one further away as
+        missing (a warning reports how many). Must lie in [0, 0.5]; 0.5 calls
+        every dosage, halves to even. PLINK 2 uses 0.1 by default. Default None
+        writes dosages unencoded.
 
     Example
     -------
@@ -265,6 +268,7 @@ def write_zarr_hd(
     """
     if genotype_encoding not in ("2bit", None):
         raise ValueError(f"genotype_encoding must be '2bit' or None, got {genotype_encoding!r}")
+    check_hard_call_threshold(hard_call_threshold)
     if genotype_encoding is None or hd.G_type != "anndata" or not _is_dense(hd.G.X):
         hd.write_zarr_hd(path, x_chunks=x_chunks)
         return
@@ -273,7 +277,7 @@ def write_zarr_hd(
     X = hd.G.X
     _without_genotypes(hd).write_zarr_hd(path, x_chunks=x_chunks)
     chunks = x_chunks.get("G") if isinstance(x_chunks, dict) else x_chunks
-    _write_genotypes(f"{path}/G/X", X, chunks)
+    _write_genotypes(f"{path}/G/X", X, chunks, hard_call_threshold)
 
 
 def _is_dense(X) -> bool:
@@ -303,7 +307,8 @@ def _without_genotypes(hd: HiData) -> HiData:
 def write_hd(hd: HiData, path: str, fmt: Literal["h5", "zarr"] | None = None) -> None:
     """Write a HiData object to disk, choosing the format from the extension unless `fmt` is given.
 
-    Zarr stores are written with :func:`write_zarr_hd`, so `G.X` is stored as 2-bit genotype calls.
+    Zarr stores are written with :func:`write_zarr_hd`, so genotype calls in `G.X` are stored 2-bit packed and
+    imputed dosages as floats.
 
     Parameters
     ----------
@@ -322,10 +327,15 @@ def write_hd(hd: HiData, path: str, fmt: Literal["h5", "zarr"] | None = None) ->
         write_zarr_hd(hd, path if path.endswith(".zarr") else path + ".hd.zarr")
 
 
-def _write_genotypes(path: str, X, chunks: tuple[int, int] | None) -> None:
+class _Dosages(Exception):
+    """Raised when a genotype matrix holds imputed dosages and no hard-call threshold is given."""
+
+
+def _write_genotypes(path: str, X, chunks: tuple[int, int] | None, hard_call_threshold: float | None = None) -> None:
     """Replace the genotype matrix at ``path`` by 2-bit packed calls.
 
-    If the values are not genotypes (outside 0-2), the matrix is written unencoded with a warning.
+    If the values are imputed dosages and ``hard_call_threshold`` is None, or not genotypes (outside 0-2),
+    the matrix is written unencoded with a warning.
     """
     packed_chunks = chunks
     if chunks is not None and chunks[1] % 4:
@@ -338,7 +348,16 @@ def _write_genotypes(path: str, X, chunks: tuple[int, int] | None) -> None:
         )
         packed_chunks = (chunks[0], rounded)
     try:
-        n_missing = _write_genotypes_2bit(path, X, packed_chunks)
+        n_missing = _write_genotypes_2bit(path, X, packed_chunks, hard_call_threshold)
+    except _Dosages:
+        warnings.warn(
+            "G.X holds imputed dosages; it is written without 2-bit encoding, keeping the dosages. Pass "
+            "hard_call_threshold to store genotypes called from them as 2-bit calls instead.",
+            UserWarning,
+            stacklevel=3,
+        )
+        _write_dense(path, X, chunks)
+        return
     except ValueError:
         warnings.warn(
             "G.X has values outside the 0-2 genotype range; it is written without 2-bit encoding.",
@@ -351,16 +370,20 @@ def _write_genotypes(path: str, X, chunks: tuple[int, int] | None) -> None:
     arr.attrs["encoding-type"] = "array"
     arr.attrs["encoding-version"] = "0.2.0"
     arr.attrs["n_missing"] = n_missing  # read_zarr_hd turns them into nan
+    if hard_call_threshold is not None:
+        arr.attrs["hard_call_threshold"] = hard_call_threshold
 
 
-def _write_genotypes_2bit(path: str, X, chunks: tuple[int, int] | None) -> int:
+def _write_genotypes_2bit(
+    path: str, X, chunks: tuple[int, int] | None, hard_call_threshold: float | None = None
+) -> int:
     """Write a genotype matrix as 2-bit packed int8 calls, one column block at a time.
 
-    Values are converted with :func:`cellink.io._codecs.to_genotype_codes`:
-    floats are rounded to the nearest integer (halves to even), NaN and negative
-    integers are missing and kept as missing (2-bit code 3, decoded as -1), and
-    a warning reports the counts of rounded and missing values. Raises ValueError if any value does not round to
-    0-2 (integers above 2, floats outside [-0.5, 2.5)); the caller then writes the
+    Values are converted with :func:`cellink.io._codecs.to_genotype_codes`; NaN and negative
+    integers are missing and kept as missing (2-bit code 3, decoded as -1), with a warning.
+    Non-integer values in [0, 2] are dosages: with ``hard_call_threshold`` they are called as
+    :func:`cellink.io._codecs.hard_calls` does, otherwise :class:`_Dosages` is raised. Raises
+    ValueError if any value lies outside the 0-2 genotype range. The caller then writes the
     matrix unencoded. Returns the number of missing values.
     """
     from zarr.codecs import BloscCodec
@@ -377,17 +400,27 @@ def _write_genotypes_2bit(path: str, X, chunks: tuple[int, int] | None) -> int:
         fill_value=0,
         overwrite=True,
     )
-    n_frac = n_missing = 0
+    n_uncalled = n_missing = 0
     for j in range(0, m, chunks[1]):
         block = X[:, j : j + chunks[1]]
         block = block.compute() if isinstance(block, da.Array) else np.asarray(block)
-        codes, frac, miss = to_genotype_codes(block)
+        if not np.issubdtype(block.dtype, np.integer):
+            observed = block[np.isfinite(block)]
+            if ((observed < 0) | (observed > 2)).any():
+                raise ValueError("values outside the 0-2 genotype range cannot be stored with 2-bit encoding")
+            if hard_call_threshold is not None:
+                called = hard_calls(block, hard_call_threshold)
+                n_uncalled += int(np.count_nonzero(np.isnan(called) & np.isfinite(block)))
+                block = called
+            elif (observed != np.rint(observed)).any():
+                raise _Dosages
+        codes, _, miss = to_genotype_codes(block)
         z[:, j : j + chunks[1]] = codes
-        n_frac, n_missing = n_frac + frac, n_missing + miss
-    if n_frac:
+        n_missing += miss
+    if n_uncalled:
         warnings.warn(
-            f"G.X contains {n_frac:,} imputed (non-integer) values; the 2-bit genotype store keeps them rounded "
-            "to the nearest integer. Pass genotype_encoding=None to keep the original values.",
+            f"G.X contains {n_uncalled:,} dosages more than hard_call_threshold={hard_call_threshold} from 0, 1 "
+            "and 2; the 2-bit genotype store keeps them as missing.",
             UserWarning,
             stacklevel=4,
         )

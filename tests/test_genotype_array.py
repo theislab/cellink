@@ -7,7 +7,7 @@ import zarr
 
 from cellink._core import HiData
 from cellink.io import read_pgen_zarr, read_zarr_hd, write_zarr_hd
-from cellink.io._codecs import Pack2Bit, to_genotype_codes
+from cellink.io._codecs import Pack2Bit, hard_calls, to_genotype_codes
 from cellink.io._genotype_array import GenotypeArray
 
 DATA = Path("tests/data")
@@ -139,19 +139,51 @@ def test_hidata_sel_on_genotype_array(tmp_path, adata):
     np.testing.assert_array_equal(np.asarray(hd.sel(G_var=variants).G.X), ref[:, variants])
 
 
-@pytest.mark.slow
-def test_write_zarr_hd_2bit_rounds_dosages(tmp_path, adata, gdata):
-    gdata.X = np.clip(gdata.X + np.random.default_rng(0).uniform(-0.3, 0.3, gdata.X.shape), 0, 2)
+def test_hard_calls_follow_plink_threshold():
+    x = np.array([0, 0.05, 0.1, 0.3, 0.5, 1.5, 1.95, np.nan, -9], dtype=np.float32)
+    nan = np.nan
+    np.testing.assert_array_equal(hard_calls(x, 0.1, missing_value=-9), [0, 0, 0, nan, nan, nan, 2, nan, nan])
+    np.testing.assert_array_equal(hard_calls(x, 0.5, missing_value=-9), [0, 0, 0, 0, 0, 2, 2, nan, nan])
+    # float32 0.9 lies 0.100000024 from 1; PLINK 2 calls it 1 with --hard-call-threshold 0.1
+    np.testing.assert_array_equal(hard_calls(np.float32([0.9, 1.1, 0.89]), 0.1), [1, 1, nan])
+    with pytest.raises(ValueError, match=r"\[0, 0.5\]"):
+        hard_calls(x, 0.6)
+
+
+def _dosage_gdata(gdata):
+    gdata.X = np.clip(gdata.X + np.random.default_rng(0).uniform(-0.3, 0.3, gdata.X.shape), 0, 2).astype(np.float32)
     gdata.X[0, 0] = np.nan
-    hd = HiData(G=gdata, C=adata, group_id="donor_id")
+    return gdata
+
+
+@pytest.mark.slow
+def test_write_zarr_hd_keeps_dosages(tmp_path, adata, gdata):
+    hd = HiData(G=_dosage_gdata(gdata), C=adata, group_id="donor_id")
     out = tmp_path / "hd.hd.zarr"
-    with pytest.warns(UserWarning, match="nearest integer"):
+    with pytest.warns(UserWarning, match="imputed dosages"):
         write_zarr_hd(hd, str(out), x_chunks={"G": (gdata.n_obs, 4)})
+    assert "cellink_pack2bit" not in _codec_names(out / "G" / "X")
+    np.testing.assert_array_equal(read_zarr_hd(str(out)).G.X.compute(), hd.G.X)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("threshold", [0.1, 0.5])
+def test_write_zarr_hd_hard_call_threshold(tmp_path, adata, gdata, threshold):
+    hd = HiData(G=_dosage_gdata(gdata), C=adata, group_id="donor_id")
+    out = tmp_path / "hd.hd.zarr"
+    called = hard_calls(hd.G.X, threshold)
+    n_uncalled = int((np.isnan(called) & np.isfinite(hd.G.X)).sum())
+    assert (n_uncalled > 0) == (threshold < 0.5)
+    with pytest.warns(UserWarning) as record:
+        write_zarr_hd(hd, str(out), x_chunks={"G": (gdata.n_obs, 4)}, hard_call_threshold=threshold)
+    assert any("hard_call_threshold" in str(w.message) for w in record) == (n_uncalled > 0)
     assert "cellink_pack2bit" in _codec_names(out / "G" / "X")
-    expected = np.nan_to_num(np.rint(hd.G.X), nan=-1).astype(np.int8)
+    expected = np.nan_to_num(called, nan=-1).astype(np.int8)
     np.testing.assert_array_equal(np.asarray(read_zarr_hd(str(out), backend="zarr").G.X), expected)
-    # missing calls come back as nan by default
-    np.testing.assert_array_equal(read_zarr_hd(str(out)).G.X.compute(), np.where(expected < 0, np.nan, expected))
+    np.testing.assert_array_equal(read_zarr_hd(str(out)).G.X.compute(), called)
+    attrs = zarr.open_array(str(out / "G" / "X"), mode="r").attrs
+    assert attrs["hard_call_threshold"] == threshold
+    assert attrs["n_missing"] == int(np.isnan(called).sum())
 
 
 @pytest.mark.slow
@@ -187,26 +219,71 @@ def _write_dosage_pgen(prefix, dosages):
     )
 
 
-@pytest.mark.slow
-def test_stream_pgen_2bit_dosages(tmp_path):
+_DOSAGES = np.array(
+    [[0, 1, 2, 0.6, 1.45, -9], [0, 0.95, 1.2, 2, 1, 0], [1, 1, 1, 1, 1, 1], [0.3, 1.7, 0, 2, 0.4, 1.6]] * 2,
+    dtype=np.float32,
+)
+
+
+def _stored(path, **kwargs):
     from cellink.io import stream_pgen_to_zarr
 
-    dosages = np.array(
-        [[0, 1, 2, 0.6, 1.45, -9], [0, 0.95, 1.2, 2, 1, 0], [1, 1, 1, 1, 1, 1], [0.3, 1.7, 0, 2, 0.4, 1.6]] * 2,
-        dtype=np.float32,
-    )
-    prefix = tmp_path / "dos"
-    _write_dosage_pgen(prefix, dosages)
-    with pytest.warns(UserWarning, match="imputed dosages"):
-        stream_pgen_to_zarr(str(prefix), str(tmp_path / "2bit.zarr"), chunk_variants=4)
-    two_bit = read_pgen_zarr(str(tmp_path / "2bit.zarr"), backend="zarr")
-    stored = np.asarray(two_bit.X)
-    np.testing.assert_array_equal(stored, np.where(dosages == -9, -1, np.rint(dosages)).T.astype(np.int8))
-    assert two_bit.uns["n_missing"] == (dosages == -9).sum()
+    stream_pgen_to_zarr(str(path.parent / "dos"), str(path), chunk_variants=4, **kwargs)
+    return read_pgen_zarr(str(path), backend="zarr")
 
-    stream_pgen_to_zarr(str(prefix), str(tmp_path / "int8.zarr"), chunk_variants=4, genotype_encoding="int8")
-    hard = np.asarray(read_pgen_zarr(str(tmp_path / "int8.zarr"), backend="zarr").X)
-    assert (hard != stored).any()
+
+@pytest.mark.slow
+def test_stream_pgen_hard_call_stores_keep_plink_calls(tmp_path):
+    _write_dosage_pgen(tmp_path / "dos", _DOSAGES)
+    with pytest.warns(UserWarning, match="imputed dosages"):
+        two_bit = _stored(tmp_path / "2bit.zarr")
+    with pytest.warns(UserWarning, match="imputed dosages"):
+        int8 = _stored(tmp_path / "int8.zarr", genotype_encoding="int8")
+    np.testing.assert_array_equal(np.asarray(two_bit.X), np.asarray(int8.X))
+    # PLINK 2 leaves dosages further than 0.1 from 0, 1, 2 without a hard call
+    expected = np.nan_to_num(hard_calls(_DOSAGES, 0.1, missing_value=-9), nan=-1).T.astype(np.int8)
+    np.testing.assert_array_equal(np.asarray(two_bit.X), expected)
+    assert two_bit.uns["n_missing"] == (expected == -1).sum()
+
+
+@pytest.mark.slow
+def test_stream_pgen_dosage_store(tmp_path):
+    _write_dosage_pgen(tmp_path / "dos", _DOSAGES)
+    stored = _stored(tmp_path / "dosage.zarr", genotype_encoding="dosage")
+    X = np.asarray(stored.X)
+    assert X.dtype == np.float32
+    expected = np.where(_DOSAGES == -9, np.nan, _DOSAGES).T
+    np.testing.assert_allclose(X, expected, atol=1 / 16384)
+    assert stored.uns["n_missing"] == (_DOSAGES == -9).sum()
+    lazy = read_pgen_zarr(str(tmp_path / "dosage.zarr")).X.compute()
+    np.testing.assert_array_equal(lazy, X)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("encoding", ["2bit", "int8"])
+@pytest.mark.parametrize("threshold", [0.1, 0.25, 0.5])
+def test_stream_pgen_hard_call_threshold(tmp_path, encoding, threshold):
+    _write_dosage_pgen(tmp_path / "dos", _DOSAGES)
+    stored = _stored(tmp_path / "t.zarr", genotype_encoding=encoding, hard_call_threshold=threshold)
+    dos = np.asarray(_stored(tmp_path / "d.zarr", genotype_encoding="dosage").X)
+    called = hard_calls(dos, threshold)
+    np.testing.assert_array_equal(np.asarray(stored.X), np.nan_to_num(called, nan=-1).astype(np.int8))
+    assert stored.uns["hard_call_threshold"] == threshold
+    assert stored.uns["n_missing"] == np.isnan(called).sum()
+
+
+def test_stream_pgen_rejects_bad_options(tmp_path):
+    from cellink.io import stream_pgen_to_zarr
+
+    pgen = str(DATA / "simulated_genotype_calls.pgen")
+    with pytest.raises(ValueError, match="sparse=False"):
+        stream_pgen_to_zarr(pgen, str(tmp_path / "a.zarr"), sparse=True, genotype_encoding="dosage")
+    with pytest.raises(ValueError, match="sparse=False"):
+        stream_pgen_to_zarr(pgen, str(tmp_path / "b.zarr"), sparse=True, hard_call_threshold=0.1)
+    with pytest.raises(ValueError, match="keeps the dosages"):
+        stream_pgen_to_zarr(pgen, str(tmp_path / "c.zarr"), genotype_encoding="dosage", hard_call_threshold=0.1)
+    with pytest.raises(ValueError, match=r"\[0, 0.5\]"):
+        stream_pgen_to_zarr(pgen, str(tmp_path / "d.zarr"), hard_call_threshold=0.7)
 
 
 @pytest.mark.slow
