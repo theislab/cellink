@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import warnings
+
 import hidata
 import pandas as pd
 import pandera.pandas as pa
@@ -41,8 +43,11 @@ def validate(hd, check_var: bool = True) -> bool:
         The object to check.
     check_var : bool, default=True
         Validate `hd.G.var` against `GENO_VAR_SCHEMA` (chrom/pos/a0/a1 present,
-        correctly typed). When `hd.G` is a MuData, the `var` of every modality with a
-        `chrom` column is validated.
+        correctly typed) and check that every variant is biallelic: an `a1` with
+        several ALT alleles fails, and multi-allelic sites split into biallelic
+        records (several records at one position) are reported with a warning.
+        When `hd.G` is a MuData, the `var` of every modality with a `chrom` column
+        is validated.
 
     Returns
     -------
@@ -69,8 +74,29 @@ def validate(hd, check_var: bool = True) -> bool:
                 GENO_VAR_SCHEMA.validate(var)
             except pa.errors.SchemaError as e:
                 raise HiDataSchemaError(f"{name} failed schema validation: {e}") from e
+            _check_biallelic(name, var)
 
     return True
+
+
+def _check_biallelic(name: str, var: pd.DataFrame) -> None:
+    """Reject records with several ALT alleles and report multi-allelic sites split into biallelic records."""
+    multi = var[VAnn.a1].astype(str).str.contains(",", regex=False)
+    if multi.any():
+        raise HiDataSchemaError(
+            f"{name} has {int(multi.sum()):,} variants with more than one ALT allele in '{VAnn.a1}', which cannot be "
+            "coded as one ALT count; split them into biallelic records first."
+        )
+    key = pd.MultiIndex.from_arrays([var[VAnn.chrom].astype(str).to_numpy(), var[VAnn.pos].to_numpy()])
+    shared = key.duplicated(keep=False)
+    if shared.any():
+        warnings.warn(
+            f"{name} has {int(shared.sum()):,} variants at {int(len(set(key[shared]))):,} multi-allelic sites "
+            "(biallelic records sharing a position); association tests treat each as its ALT allele against all "
+            "other alleles. cellink.pp.multiallelic_sites marks them.",
+            UserWarning,
+            stacklevel=3,
+        )
 
 
 def require_genotypes(hd):

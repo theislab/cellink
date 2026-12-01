@@ -96,3 +96,29 @@ def to_genotype_codes(x, missing_value: float | None = None) -> tuple[np.ndarray
     if bad.any():
         raise ValueError("values outside the 0-2 genotype range cannot be stored with 2-bit encoding")
     return np.where(missing, -1, r).astype(np.int8), n_frac, int(np.count_nonzero(missing))
+
+
+def check_hard_call_threshold(threshold: float | None) -> None:
+    """Raise ValueError unless ``threshold`` is None or lies in [0, 0.5]."""
+    if threshold is not None and not 0 <= threshold <= 0.5:
+        raise ValueError(f"hard_call_threshold must lie in [0, 0.5], got {threshold!r}")
+
+
+def hard_calls(x, threshold: float, missing_value: float | None = None) -> np.ndarray:
+    """Call genotypes from dosages as PLINK 2's ``--hard-call-threshold`` does.
+
+    A dosage within ``threshold`` of the nearest integer is called as that
+    integer, allowing for float32 rounding (0.9 lies within 0.1 of 1); a dosage
+    further away, NaN, or ``missing_value`` (e.g. PLINK's -9) becomes NaN. ``threshold=0.5`` calls every dosage, halves to even. PLINK 2
+    uses 0.1 by default.
+
+    Returns a float32 array of 0, 1, 2 and NaN with the shape of ``x``.
+    """
+    check_hard_call_threshold(threshold)
+    x = np.asarray(x, dtype=np.float32)
+    missing = ~np.isfinite(x)
+    if missing_value is not None:
+        missing |= x == missing_value
+    r = np.rint(x)
+    called = ~missing & (np.abs(x - r) <= np.float32(threshold) + np.float32(1e-6))
+    return np.where(called, r, np.float32(np.nan)).astype(np.float32)

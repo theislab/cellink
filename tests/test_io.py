@@ -166,13 +166,14 @@ def test_plink_roundtrip(tmp_path, n_samples):
     assert list(back.var.chrom) == ["1"] * 11
 
 
-def test_to_plink_hard_calls_only(tmp_path):
+@pytest.mark.parametrize(("threshold", "expected"), [(0.1, [np.nan, 2]), (0.5, [2, 2])])
+def test_to_plink_hard_calls_only(tmp_path, threshold, expected):
     pytest.importorskip("bed_reader")
     X = _PLINK_X.copy()
-    X[0, 0] = 1.6
-    with pytest.warns(UserWarning, match="rounded"):
-        to_plink(_plink_gdata(X), output_prefix=str(tmp_path / "rounded"))
-    assert np.asarray(read_plink(tmp_path / "rounded").X.compute())[0, 0] == 2
+    X[0, 0], X[0, 1] = 1.6, 1.95
+    with pytest.warns(UserWarning, match="hard_call_threshold"):
+        to_plink(_plink_gdata(X), output_prefix=str(tmp_path / "calls"), hard_call_threshold=threshold)
+    np.testing.assert_array_equal(np.asarray(read_plink(tmp_path / "calls").X.compute())[0, :2], expected)
     X[0, 0] = 3
     with pytest.raises(ValueError, match="hard calls"):
         to_plink(_plink_gdata(X), output_prefix=str(tmp_path / "bad"))
@@ -210,14 +211,199 @@ def test_from_plink_sgkit_dataset():
     assert gdata.shape == (100, 1000)
 
 
-@pytest.mark.slow
-def test_read_bgen():
-    pytest.importorskip("sgkit")
-    pytest.importorskip("cbgen")  # sgkit's BGEN backend, not a cellink dependency
+def test_read_bgen_points_to_plink2():
     from cellink.io import read_bgen
 
-    gdata = read_bgen(DATA / "simulated_genotype_calls.bgen", X_field="DS")
-    assert gdata.shape == (100, 1000)
+    with pytest.raises(NotImplementedError, match="plink2 --bgen"):
+        read_bgen(DATA / "simulated_genotype_calls.bgen")
+
+
+def _sgkit_dosage_dataset():
+    sg = pytest.importorskip("sgkit")
+    ds = sg.simulate_genotype_call_dataset(n_variant=3, n_sample=4, seed=0)
+    dosage = np.array([[0.0, 0.05, 0.6, 1.95], [1.0, 1.5, np.nan, 2.0], [0.3, 0.92, 1.08, 0.0]], dtype=np.float32)
+    gp = np.zeros((3, 4, 3), dtype=np.float32)
+    gp[..., 0], gp[..., 1], gp[..., 2] = 0.1, 0.2, 0.7
+    gp[1, 2] = np.nan
+    ds["call_DS"] = (("variants", "samples"), dosage)
+    ds["call_genotype_probability"] = (("variants", "samples", "genotypes"), gp)
+    return ds, dosage, gp
+
+
+@pytest.mark.slow
+def test_from_sgkit_dataset_dosage_hard_call_threshold():
+    from cellink.io._codecs import hard_calls
+
+    ds, dosage, _ = _sgkit_dosage_dataset()
+    kept = from_sgkit_dataset(ds, X_field="DS")
+    np.testing.assert_allclose(np.asarray(kept.X), dosage.T)
+    called = from_sgkit_dataset(ds, X_field="DS", hard_call_threshold=0.1)
+    np.testing.assert_array_equal(np.asarray(called.X), hard_calls(dosage, 0.1).T)
+    with pytest.raises(ValueError, match="already holds hard calls"):
+        from_sgkit_dataset(ds, X_field="GT", hard_call_threshold=0.1)
+
+
+@pytest.mark.slow
+def test_from_sgkit_dataset_genotype_probabilities():
+    from cellink.io._codecs import hard_calls
+
+    ds, _, gp = _sgkit_dosage_dataset()
+    most_likely = np.asarray(from_sgkit_dataset(ds, X_field="GP").X)
+    assert most_likely[0, 0] == 2
+    expected = (gp * np.arange(3, dtype=np.float32)).sum(axis=-1).T
+    np.testing.assert_allclose(np.asarray(from_sgkit_dataset(ds, X_field="GP", hard_call=False).X), expected)
+    called = np.asarray(from_sgkit_dataset(ds, X_field="GP", hard_call_threshold=0.1).X)
+    np.testing.assert_array_equal(called, hard_calls(expected, 0.1))
+    assert np.isnan(called[0, 0])  # expected dosage 1.6
+
+
+def _multiallelic_dataset():
+    """Records 1 and 3 have two ALT alleles; sample 0 has no call at record 3."""
+    sg = pytest.importorskip("sgkit")
+    ds = sg.simulate_genotype_call_dataset(n_variant=4, n_sample=3, n_allele=3, seed=0)
+    alleles = ds["variant_allele"].values.astype(object)
+    alleles[[0, 2], 2] = ""
+    ds["variant_allele"] = (("variants", "alleles"), alleles)
+    gt = np.array(
+        [
+            [[0, 0], [0, 1], [1, 1]],
+            [[0, 1], [1, 2], [2, 2]],
+            [[1, 1], [0, 0], [0, 1]],
+            [[-1, -1], [0, 2], [1, 1]],
+        ]
+    )
+    ds["call_genotype"] = (("variants", "samples", "ploidy"), gt)
+    ds["call_genotype_mask"] = (("variants", "samples", "ploidy"), gt < 0)
+    nan = np.nan
+    dosage = np.array(
+        [
+            [[0.1, nan], [0.9, nan], [2.0, nan]],
+            [[1.0, 0.0], [0.9, 1.1], [0.0, 2.0]],
+            [[1.8, nan], [0.0, nan], [1.2, nan]],
+            [[nan, nan], [0.0, 1.0], [1.9, 0.1]],
+        ],
+        dtype=np.float32,
+    )
+    ds["call_DS"] = (("variants", "samples", "alt_alleles"), dosage)
+    # diploid genotypes in VCF order 0/0, 0/1, 1/1, 0/2, 1/2, 2/2; padding for biallelic records
+    gp = np.full((4, 3, 6), nan, dtype=np.float32)
+    gp[[0, 2], :, :3] = [0.1, 0.3, 0.6]
+    gp[2, 1, :3] = nan
+    gp[[1, 3]] = [0.05, 0.05, 0.1, 0.1, 0.6, 0.1]
+    ds["call_genotype_probability"] = (("variants", "samples", "genotypes"), gp)
+    return ds, alleles
+
+
+@pytest.mark.slow
+def test_from_sgkit_dataset_splits_multiallelic_records():
+    from cellink.pp import multiallelic_sites
+
+    ds, alleles = _multiallelic_dataset()
+    alleles = np.array([[a.decode() if isinstance(a, bytes) else a for a in row] for row in alleles])
+    gdata = from_sgkit_dataset(ds)
+    nan = np.nan
+    assert list(gdata.var["a1"]) == [
+        alleles[0, 1], alleles[1, 1], alleles[1, 2], alleles[2, 1], alleles[3, 1], alleles[3, 2]
+    ]
+    assert gdata.var_names.is_unique
+    np.testing.assert_array_equal(
+        np.asarray(gdata.X).T,
+        [[0, 1, 2], [1, 1, 0], [0, 1, 2], [2, 0, 1], [nan, 0, 2], [nan, 1, 0]],
+    )
+    assert list(multiallelic_sites(gdata)) == [False, True, True, False, True, True]
+    # layers keep the values of the original record
+    np.testing.assert_array_equal(np.asarray(gdata.layers["GENOTYPE_1"]).T[2], [1, 2, 2])
+
+    dosages = np.asarray(from_sgkit_dataset(ds, X_field="DS").X).T
+    np.testing.assert_allclose(
+        dosages,
+        [[0.1, 0.9, 2.0], [1.0, 0.9, 0.0], [0.0, 1.1, 2.0], [1.8, 0.0, 1.2], [nan, 0.0, 1.9], [nan, 1.0, 0.1]],
+        rtol=1e-6,
+    )
+    called = np.asarray(from_sgkit_dataset(ds, X_field="DS", hard_call_threshold=0.15).X).T
+    np.testing.assert_array_equal(called[2:4], [[0, 1, 2], [nan, 0, nan]])
+
+    # GP: most likely genotype 1/2 counts one copy of each ALT allele; expected copies weight all genotypes
+    np.testing.assert_array_equal(
+        np.asarray(from_sgkit_dataset(ds, X_field="GP").X).T,
+        [[2, 2, 2], [1, 1, 1], [1, 1, 1], [2, nan, 2], [1, 1, 1], [1, 1, 1]],
+    )
+    expected = np.asarray(from_sgkit_dataset(ds, X_field="GP", hard_call=False).X).T
+    np.testing.assert_allclose(expected[0], [1.5, 1.5, 1.5], rtol=1e-6)
+    np.testing.assert_allclose(expected[1], [0.05 + 0.2 + 0.6] * 3, rtol=1e-6)
+    np.testing.assert_allclose(expected[2], [0.1 + 0.6 + 0.2] * 3, rtol=1e-6)
+    assert np.isnan(expected[3, 1])
+
+
+@pytest.mark.slow
+def test_from_sgkit_dataset_drops_or_rejects_multiallelic_records():
+    ds, _ = _multiallelic_dataset()
+    with pytest.warns(UserWarning, match="Dropped 2 records with more than one ALT allele"):
+        gdata = from_sgkit_dataset(ds, multiallelic="drop")
+    assert list(gdata.var["pos"]) == list(ds["variant_position"].values[[0, 2]])
+    np.testing.assert_array_equal(np.asarray(gdata.X).T, [[0, 1, 2], [2, 0, 1]])
+    with pytest.raises(ValueError, match="2 records have more than one ALT allele"):
+        from_sgkit_dataset(ds, multiallelic="error")
+    with pytest.raises(ValueError, match="multiallelic must be"):
+        from_sgkit_dataset(ds, multiallelic="collapse")
+    with pytest.warns(FutureWarning, match="keep_multiallelic is deprecated"):
+        assert from_sgkit_dataset(ds, keep_multiallelic=True).n_vars == 6
+
+
+@pytest.mark.slow
+def test_from_sgkit_dataset_one_dosage_per_record_cannot_be_split():
+    ds, _ = _multiallelic_dataset()
+    ds["call_DS"] = (("variants", "samples"), ds["call_DS"].values[..., 0])
+    with pytest.raises(ValueError, match="one dosage per record"):
+        from_sgkit_dataset(ds, X_field="DS")
+    with pytest.warns(UserWarning, match="Dropped 2 records"):
+        assert from_sgkit_dataset(ds, X_field="DS", multiallelic="drop").n_vars == 2
+
+
+# multiallelic_dosages.vcz: vcf2zarr of multiallelic_dosages.vcf, with GT, DS (one per ALT allele) and GP;
+# rs2 is C>T,G and rs4 T>C,A,G. GT and DS of the split records match bcftools norm -m-.
+_VCZ_SPLIT = ["1_100_A_G", "1_200_C_T", "1_200_C_G", "1_300_G_A", "1_400_T_C", "1_400_T_A", "1_400_T_G"]
+_VCZ_GT = [[0, 1, 2, np.nan], [1, 1, 0, 0], [0, 1, 2, 0], [1, 0, 2, 1], [0, 1, 0, 0], [0, 1, 0, 0], [1, 0, 2, 0]]
+_VCZ_DS = [[0.1, 0.9, 1.95, np.nan], [0.95, 1, 0, 0], [0.05, 1, 2, 0], [1, 0.2, 1.6, 1.1], [0, 1, 0, 0], [0, 1, 0, 0], [1, 0, 2, 0]]
+
+
+@pytest.mark.slow
+def test_read_sgkit_zarr_reads_vcf2zarr_fields():
+    pytest.importorskip("sgkit")
+    path = DATA / "multiallelic_dosages.vcz"
+    gdata = read_sgkit_zarr(path)
+    assert list(gdata.var_names) == _VCZ_SPLIT
+    np.testing.assert_array_equal(np.asarray(gdata.X).T, _VCZ_GT)
+    np.testing.assert_allclose(np.asarray(read_sgkit_zarr(path, X_field="DS").X).T, _VCZ_DS, rtol=1e-6)
+    # GP of the most likely genotype; rs3 S2 has GP 0, 0.4, 0.6
+    np.testing.assert_array_equal(np.asarray(read_sgkit_zarr(path, X_field="GP").X).T, _VCZ_GT[:3] + [[1, 0, 2, 1]] + _VCZ_GT[4:])
+    expected = np.asarray(read_sgkit_zarr(path, X_field="GP", hard_call=False).X).T
+    # rs2 S1 is 1/2 with probability 0.9: one copy of T and one of G
+    np.testing.assert_allclose(expected[:3], [[0.1, 0.9, 1.95, np.nan], [0.9, 1.0, 0.02, 0], [0.05, 1.0, 1.98, 0]], atol=1e-6)
+    np.testing.assert_array_equal(
+        np.asarray(read_sgkit_zarr(path, X_field="DS", hard_call_threshold=0.1).X).T[0], [0, 1, 2, np.nan]
+    )
+
+
+@pytest.mark.slow
+def test_from_sgkit_dataset_reads_bgen_fields():
+    """sgkit's BGEN reader writes call_genotype_probability and call_dosage, and no genotype calls."""
+    sg = pytest.importorskip("sgkit")
+    gp = np.array([[[0.9, 0.1, 0], [0.15, 0.8, 0.05], [0, 0.05, 0.95], [np.nan] * 3]], dtype=np.float32)
+    ds = sg.create_genotype_dosage_dataset(
+        variant_contig_names=["1"],
+        variant_contig=np.zeros(1, int),
+        variant_position=np.array([100]),
+        variant_allele=np.array([["A", "G"]], dtype="S"),
+        sample_id=np.array(["S0", "S1", "S2", "S3"]),
+        call_dosage=gp[..., 1] + 2 * gp[..., 2],
+        call_genotype_probability=gp,
+    )
+    np.testing.assert_array_equal(np.asarray(from_sgkit_dataset(ds, X_field="GP").X).T, [[0, 1, 2, np.nan]])
+    for kwargs in ({"X_field": "GP", "hard_call": False}, {"X_field": "DS"}):
+        np.testing.assert_allclose(np.asarray(from_sgkit_dataset(ds, **kwargs).X).T, [[0.1, 0.9, 1.95, np.nan]], rtol=1e-6)
+    with pytest.raises(ValueError, match="X_field='GT' needs call_genotype"):
+        from_sgkit_dataset(ds)
 
 
 @pytest.mark.slow
@@ -460,14 +646,17 @@ def test_to_pgen_writes_calls_dosages_and_tables(tmp_path):
     assert psam.to_dict("list") == {"#IID": ["S0", "S1", "S2"], "SEX": ["1", "2", "NA"]}
 
 
-def test_to_pgen_hard_calls_only_or_dosages_only(tmp_path):
+@pytest.mark.parametrize("threshold", [0.1, 0.5])
+def test_to_pgen_hard_calls_only_or_dosages_only(tmp_path, threshold):
     pytest.importorskip("pgenlib")
-    with pytest.warns(UserWarning, match="rounded to the nearest hard call"):
-        to_pgen(_pgen_gdata(_PGEN_X), tmp_path / "calls", dosages=False)
+    from cellink.io._codecs import hard_calls
+
+    with pytest.warns(UserWarning, match="hard_call_threshold"):
+        to_pgen(_pgen_gdata(_PGEN_X), tmp_path / "calls", dosages=False, hard_call_threshold=threshold)
     dosages, calls = _read_pgen(tmp_path / "calls")
-    rounded = np.where(np.isnan(_PGEN_X), -9, np.rint(_PGEN_X)).T
-    np.testing.assert_array_equal(calls, rounded)
-    np.testing.assert_array_equal(dosages, rounded)
+    expected = np.nan_to_num(hard_calls(_PGEN_X, threshold), nan=-9).T
+    np.testing.assert_array_equal(calls, expected)
+    np.testing.assert_array_equal(dosages, expected)
 
     to_pgen(_pgen_gdata(_PGEN_X), tmp_path / "dosages", dosages=True)
     dosages, _ = _read_pgen(tmp_path / "dosages")

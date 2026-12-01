@@ -46,16 +46,28 @@ def main() -> int:
         "--compressor",
         choices=["auto", "zstd", "lz4", "lz4hc", "zlib"],
         default="auto",
-        help="Blosc compressor (default: lz4hc for 2bit, zstd for int8)",
+        help="Blosc compressor (default: lz4hc for 2bit, zstd for int8 and dosage)",
     )
     parser.add_argument(
-        "--compression-level", type=int, default=None, choices=range(1, 10), help="Default: 5 for 2bit, 7 for int8"
+        "--compression-level", type=int, default=None, choices=range(1, 10), help="Default: 5 for 2bit, 7 otherwise"
     )
     parser.add_argument(
         "--genotype-encoding",
-        choices=["2bit", "int8"],
+        choices=["2bit", "int8", "dosage"],
         default="2bit",
-        help="Dense genotype storage: 2bit (default; dosages rounded to the nearest integer) or int8 (hard calls)",
+        help="Dense genotype storage: 2bit (default) or int8 hard calls, or float32 imputed dosages",
+    )
+    parser.add_argument(
+        "--hard-call-threshold",
+        type=float,
+        default=None,
+        help="Call genotypes from dosages as PLINK 2's --hard-call-threshold (2bit/int8; default: PLINK's hard calls)",
+    )
+    parser.add_argument(
+        "--multiallelic",
+        choices=["split", "drop", "error"],
+        default="split",
+        help="Records with several ALT alleles: one biallelic record per ALT allele (default), dropped, or an error",
     )
     parser.add_argument("--sparse", action="store_true")
     parser.add_argument(
@@ -82,6 +94,8 @@ def main() -> int:
         sparse=args.sparse,
         sparse_format=args.sparse_format,
         genotype_encoding=args.genotype_encoding,
+        hard_call_threshold=args.hard_call_threshold,
+        multiallelic=args.multiallelic,
     )
 
     return 0

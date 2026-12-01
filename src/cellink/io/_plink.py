@@ -6,6 +6,8 @@ import warnings
 import numpy as np
 import pandas as pd
 
+from cellink.io._codecs import check_hard_call_threshold, hard_calls
+
 PathLike = str | os.PathLike
 
 _BED_MAGIC = b"\x6c\x1b"
@@ -46,30 +48,28 @@ def encode_bed_genotypes(values: np.ndarray) -> np.ndarray:
     return packed.astype(np.uint8, copy=False)
 
 
-def _dosage_to_bed_values(block: np.ndarray, *, warned: list[bool]) -> np.ndarray:
-    """Map a float/integer dosage block to BED values (0, 1, 2, 3 = missing)."""
+def _dosage_to_bed_values(block: np.ndarray, *, counts: dict, hard_call_threshold: float) -> np.ndarray:
+    """Map a float/integer dosage block to BED values (0, 1, 2, 3 = missing).
+
+    Non-integer dosages are called with :func:`cellink.io._codecs.hard_calls`; ``counts``
+    accumulates the number of dosages and of dosages left uncalled.
+    """
     block = np.asarray(block, dtype=np.float64)
     missing = np.isnan(block)
-    if not np.all(missing):
-        observed = block[~missing]
-        rounded = np.rint(observed)
-        if (rounded < 0).any() or (rounded > 2).any():
-            raise ValueError(
-                "PLINK 1 binary files only store hard calls 0, 1, 2 (copies of `a1`) or missing; "
-                f"found values in [{observed.min()}, {observed.max()}]."
-            )
-        if not warned[0] and not np.array_equal(rounded, observed):
-            warnings.warn(
-                "Non-integer dosages are rounded to the nearest hard call (0, 1, 2) when written to "
-                "PLINK 1 binary format.",
-                UserWarning,
-                stacklevel=4,
-            )
-            warned[0] = True
-        block = np.where(missing, 3.0, np.rint(block))
-    else:
-        block = np.full(block.shape, 3.0)
-    return block.astype(np.uint8)
+    if np.all(missing):
+        return np.full(block.shape, 3, dtype=np.uint8)
+    observed = block[~missing]
+    rounded = np.rint(observed)
+    if (rounded < 0).any() or (rounded > 2).any():
+        raise ValueError(
+            "PLINK 1 binary files only store hard calls 0, 1, 2 (copies of `a1`) or missing; "
+            f"found values in [{observed.min()}, {observed.max()}]."
+        )
+    called = hard_calls(block, hard_call_threshold)
+    uncalled = np.isnan(called)
+    counts["dosages"] += int(np.count_nonzero(rounded != observed))
+    counts["uncalled"] += int(np.count_nonzero(uncalled & ~missing))
+    return np.where(uncalled, 3, called).astype(np.uint8)
 
 
 def _dense_block(X, start: int, stop: int) -> np.ndarray:
@@ -90,7 +90,7 @@ def _dense_block(X, start: int, stop: int) -> np.ndarray:
     return block
 
 
-def write_bed(path: PathLike, X, *, variant_chunk_size: int | None = None) -> None:
+def write_bed(path: PathLike, X, *, variant_chunk_size: int | None = None, hard_call_threshold: float = 0.1) -> None:
     """Write a variant-major ``.bed`` file from a ``(samples, variants)`` dosage matrix.
 
     Parameters
@@ -100,22 +100,37 @@ def write_bed(path: PathLike, X, *, variant_chunk_size: int | None = None) -> No
     X
         ``(samples, variants)`` matrix (numpy, dask, scipy sparse, or anything that
         supports 2D slicing) of genotype values 0, 1, 2 (copies of the column-5
-        ``.bim`` allele A1) and ``nan`` for missing. Non-integer dosages are rounded
-        to the nearest hard call.
+        ``.bim`` allele A1) and ``nan`` for missing. Non-integer dosages are called
+        with `hard_call_threshold`.
     variant_chunk_size
         Number of variants encoded at once. Defaults to roughly 16 million genotypes
         per chunk.
+    hard_call_threshold
+        A dosage within this distance of 0, 1 or 2 is written as that genotype, one
+        further away as missing, as PLINK 2 does (its default is 0.1). Must lie in
+        [0, 0.5]; 0.5 writes every dosage as its nearest genotype.
     """
+    check_hard_call_threshold(hard_call_threshold)
     n_samples, n_variants = X.shape
     if variant_chunk_size is None:
         variant_chunk_size = max(1, (1 << 24) // max(n_samples, 1))
-    warned = [False]
+    counts = {"dosages": 0, "uncalled": 0}
     with open(path, "wb") as fh:
         fh.write(_BED_MAGIC + bytes([_VARIANT_MAJOR]))
         for start in range(0, n_variants, variant_chunk_size):
             stop = min(start + variant_chunk_size, n_variants)
-            values = _dosage_to_bed_values(_dense_block(X, start, stop), warned=warned)
+            values = _dosage_to_bed_values(
+                _dense_block(X, start, stop), counts=counts, hard_call_threshold=hard_call_threshold
+            )
             fh.write(encode_bed_genotypes(values.T).tobytes())
+    if counts["dosages"]:
+        warnings.warn(
+            f"PLINK 1 binary files store hard calls only: {counts['dosages']:,} non-integer dosages were called "
+            f"with hard_call_threshold={hard_call_threshold}, and {counts['uncalled']:,} of them, further from "
+            "0, 1 and 2, are written as missing.",
+            UserWarning,
+            stacklevel=3,
+        )
 
 
 def write_fam(path: PathLike, fam: pd.DataFrame) -> None:
@@ -156,6 +171,7 @@ def write_plink1(
     bim: pd.DataFrame,
     *,
     variant_chunk_size: int | None = None,
+    hard_call_threshold: float = 0.1,
 ) -> None:
     """Write a PLINK 1 binary file set ``{prefix}.bed``, ``.bim`` and ``.fam``.
 
@@ -170,7 +186,7 @@ def write_plink1(
         Sample table, see :func:`write_fam`.
     bim
         Variant table, see :func:`write_bim`.
-    variant_chunk_size
+    variant_chunk_size, hard_call_threshold
         See :func:`write_bed`.
     """
     prefix = str(prefix)
@@ -179,6 +195,6 @@ def write_plink1(
         raise ValueError(f"fam has {len(fam)} rows but X has {n_samples} samples")
     if len(bim) != n_variants:
         raise ValueError(f"bim has {len(bim)} rows but X has {n_variants} variants")
-    write_bed(f"{prefix}.bed", X, variant_chunk_size=variant_chunk_size)
+    write_bed(f"{prefix}.bed", X, variant_chunk_size=variant_chunk_size, hard_call_threshold=hard_call_threshold)
     write_fam(f"{prefix}.fam", fam)
     write_bim(f"{prefix}.bim", bim)

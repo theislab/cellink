@@ -17,8 +17,9 @@ from dask.base import tokenize
 from tqdm.auto import tqdm
 
 from cellink._core.data_fields import VAnn
-from cellink.io._codecs import Pack2Bit, to_genotype_codes
+from cellink.io._codecs import Pack2Bit, check_hard_call_threshold, hard_calls
 from cellink.io._genotype_array import GenotypeArray
+from cellink.io._multiallelic import Multiallelic, check_multiallelic, plan_records
 
 logging.basicConfig(
     level=logging.INFO,
@@ -216,6 +217,8 @@ def read_pgen_zarr(
       ``uns["n_missing"]``), `X` is returned as float32 with ``nan`` for
       missing calls, except with ``backend="zarr"``, which returns the raw int8
       array including the ``-1`` values.
+    - Stores written with ``genotype_encoding="dosage"`` hold float32 dosages,
+      with ``nan`` for missing calls, whatever the `backend`.
     - This function relies on AnnData's experimental dispatched I/O API.
 
     Examples
@@ -287,6 +290,56 @@ def _read_pvar(pvar_file: Path) -> pd.DataFrame:
     return pv
 
 
+def _pvar_n_alt(pv: pd.DataFrame) -> np.ndarray:
+    """Number of ALT alleles of every ``.pvar`` record (comma-separated ALT alleles; ``.`` counts as one)."""
+    if VAnn.a1 not in pv.columns:
+        return np.ones(len(pv), dtype=np.int64)
+    return pv[VAnn.a1].astype(str).str.count(",").to_numpy(dtype=np.int64) + 1
+
+
+def _split_pvar(pv: pd.DataFrame, record: np.ndarray, allele: np.ndarray) -> tuple[pd.DataFrame, np.ndarray]:
+    """The ``.pvar`` rows of the output variants, each with the ALT allele it counts as ``a1``.
+
+    Also returns which output variants come from records with several ALT alleles.
+    """
+    out = pv.iloc[record].reset_index(drop=True)
+    split = _pvar_n_alt(pv)[record] > 1
+    a1 = out[VAnn.a1].astype(str).to_numpy(dtype=object)
+    a1[split] = [alts.split(",")[k - 1] for alts, k in zip(a1[split], allele[split], strict=True)]
+    out[VAnn.a1] = pd.Categorical(a1.astype(str))
+    return out, split
+
+
+def _block_variants(plan, start: int, end: int):
+    """Output variants ``[lo, hi)`` of the records ``[start, end)``, and their records' offsets in the block."""
+    if plan is None:
+        return None, start, end
+    lo, hi = np.searchsorted(plan[0], [start, end])
+    return plan[0][lo:hi] - start, int(lo), int(hi)
+
+
+def _select_alleles(block: np.ndarray, reader, plan, cols, lo: int, hi: int, n_samples: int, dosages: bool):
+    """The output variants of a block read for the first ALT allele.
+
+    Records are repeated (split) or left out (dropped) as `plan` says; the variants for the second and
+    further ALT alleles of a split record are read for their own allele.
+    """
+    if plan is None:
+        return block
+    out = block[:, cols]
+    record, allele = plan[0][lo:hi], plan[1][lo:hi]
+    for k in np.unique(allele[allele > 1]):
+        j = np.flatnonzero(allele == k)
+        variants = np.ascontiguousarray(record[j], dtype=np.uint32)
+        values = np.empty((len(j), reader.get_raw_sample_ct()), dtype=np.float32 if dosages else np.int8)
+        if dosages:
+            reader.read_dosages_list(variants, values, allele_idx=int(k))
+        else:
+            reader.read_list(variants, values, allele_idx=int(k))
+        out[:, j] = values[:, :n_samples].T
+    return out
+
+
 def stream_pgen_to_zarr(
     pgen_path: str | list[str],
     output_path: str,
@@ -301,7 +354,9 @@ def stream_pgen_to_zarr(
     sparse: bool = False,
     sparse_format: Literal["csc", "csr"] = "csc",
     return_adata: bool = False,
-    genotype_encoding: Literal["2bit", "int8"] = "2bit",
+    genotype_encoding: Literal["2bit", "int8", "dosage"] = "2bit",
+    hard_call_threshold: float | None = None,
+    multiallelic: Multiallelic = "split",
 ) -> ad.AnnData | None:
     """
     Stream one or more PGEN files → a single Zarr v3 AnnData-compatible store.
@@ -312,12 +367,14 @@ def stream_pgen_to_zarr(
     ``.psam`` must be identical and in the same order (a ``ValueError`` is
     raised otherwise), and obs is taken from the first file.
 
-    Samples are indexed by ``{FID}_{IID}`` if the ``.psam`` has a FID column,
-    otherwise by IID. Genotypes count ALT alleles (0, 1, 2). With
-    ``genotype_encoding="int8"`` or ``sparse=True``, missing calls are stored as
-    ``-1`` and their number as ``uns["n_missing"]``; :func:`read_pgen_zarr`
-    returns them as ``nan``. The default 2-bit store keeps them missing as well (code 3,
-    see ``genotype_encoding``).
+    Records with more than one ALT allele are split into one biallelic record per ALT
+    allele (see `multiallelic`). Samples are indexed by ``{FID}_{IID}`` if the ``.psam`` has a FID column,
+    otherwise by IID. Genotypes count ALT alleles: hard calls 0, 1, 2 (PLINK's
+    hard calls, or genotypes called from the dosages with ``hard_call_threshold``),
+    or imputed dosages in [0, 2] with ``genotype_encoding="dosage"``.
+    Missing calls are stored as ``-1`` (code 3 in a 2-bit store, ``nan`` in a
+    dosage store) and counted in ``uns["n_missing"]``; :func:`read_pgen_zarr`
+    returns them as ``nan``.
 
     Parameters
     ----------
@@ -338,7 +395,7 @@ def stream_pgen_to_zarr(
         Max RAM per read block in GB.
     compressor : str or None
         Blosc compressor name ('zstd', 'lz4', 'lz4hc', 'zlib'), or None for no
-        compression. ``"auto"`` (default) picks 'lz4hc' for 2-bit and 'zstd' for int8.
+        compression. ``"auto"`` (default) picks 'lz4hc' for 2-bit and 'zstd' for int8 and dosages.
     compression_level : int, optional
         Compression level 1-9. Default: 5 for 2-bit, 7 for int8.
     sparse : bool
@@ -356,20 +413,41 @@ def stream_pgen_to_zarr(
         Default is False: this is normally a one-off conversion step, so the data
         isn't re-opened/held onto unless asked for. Load it back later with
         :func:`read_pgen_zarr`.
-    genotype_encoding : {"2bit", "int8"}
-        Storage of the dense genotype matrix. ``"2bit"`` (default) packs four
-        calls per byte via the ``cellink_pack2bit`` zarr codec (about 2.4x
-        smaller than int8 and faster to read with ``read_pgen_zarr(...,
-        backend="zarr")``). It stores PLINK's hard calls; a call without a hard
-        call but with an imputed dosage is stored as that dosage rounded to the
-        nearest integer (halves to even), with a warning if the PGEN carries
-        imputed dosages. Dosages themselves are never stored.
-        ``"int8"`` stores PLINK's hard calls, one byte each. Calls without a
-        hard call or dosage stay missing: ``-1`` in an int8 store, code 3 in a
-        2-bit store; both are counted in ``uns["n_missing"]`` and
-        :func:`read_pgen_zarr` returns them as ``nan`` (``-1`` with
-        ``backend="zarr"``). Ignored for ``sparse=True``, which keeps missing
-        calls missing as well.
+    genotype_encoding : {"2bit", "int8", "dosage"}
+        Storage of the dense genotype matrix.
+
+        - ``"2bit"`` (default) packs four hard calls per byte via the
+          ``cellink_pack2bit`` zarr codec (about 2.4x smaller than int8 and
+          faster to read with ``read_pgen_zarr(..., backend="zarr")``).
+        - ``"int8"`` stores the same hard calls, one byte each.
+        - ``"dosage"`` stores the imputed ALT dosages as float32 (PLINK 2 keeps
+          them in steps of 1/16384, which float32 holds exactly), for
+          association tests on dosages. Calls without a dosage are ``nan``.
+
+        The hard-call stores keep PLINK's hard calls as written in the PGEN
+        (PLINK 2 calls a genotype only if its dosage lies within
+        ``--hard-call-threshold``, 0.1 by default, of 0, 1 or 2); calls without
+        a hard call stay missing. A warning reports when the PGEN also carries
+        imputed dosages. Missing calls are ``-1`` in an int8 store and code 3 in
+        a 2-bit store; :func:`read_pgen_zarr` returns them as ``nan`` (``-1``
+        with ``backend="zarr"``). Ignored for ``sparse=True``, which stores
+        PLINK's hard calls and keeps missing calls missing as well.
+    hard_call_threshold : float, optional
+        For ``"2bit"`` and ``"int8"``: call genotypes from the imputed dosages as
+        PLINK 2's ``--hard-call-threshold`` does: a dosage within this distance of
+        0, 1 or 2 is called as that genotype, one further away is stored as missing
+        (a warning reports how many). Must lie in [0, 0.5]; 0.5 calls every
+        dosage, halves to even. Recorded as ``uns["hard_call_threshold"]``.
+        Default None takes PLINK's hard calls. Needs ``sparse=False``.
+    multiallelic : {"split", "drop", "error"}
+        Records with more than one ALT allele in the ``.pvar``. ``"split"`` (default)
+        writes one biallelic record per ALT allele, as ``plink2 --make-pgen
+        multiallelics=-`` does: `X` counts copies of that ALT allele against all other
+        alleles, ``var["a1"]`` holds it, and the `var` index appends it to the record ID
+        (``rs1_T``). PLINK 2 stores hard calls only for such records, so a dosage store
+        holds their hard calls. ``"drop"`` removes them, with a warning, and ``"error"``
+        raises a ``ValueError``. :func:`cellink.pp.multiallelic_sites` marks the records
+        of a split site.
 
     Returns
     -------
@@ -388,8 +466,15 @@ def stream_pgen_to_zarr(
     except ImportError as e:
         raise ImportError("zarrv3 is required for `read_pgen_zarr`. Install with `pip install 'cellink-tools[pgen]'`.") from e
 
-    if genotype_encoding not in ("2bit", "int8"):
-        raise ValueError(f"genotype_encoding must be '2bit' or 'int8', got {genotype_encoding!r}")
+    if genotype_encoding not in ("2bit", "int8", "dosage"):
+        raise ValueError(f"genotype_encoding must be '2bit', 'int8' or 'dosage', got {genotype_encoding!r}")
+    check_hard_call_threshold(hard_call_threshold)
+    check_multiallelic(multiallelic)
+    dosage = genotype_encoding == "dosage"
+    if sparse and (dosage or hard_call_threshold is not None):
+        raise ValueError("genotype_encoding='dosage' and hard_call_threshold need sparse=False")
+    if dosage and hard_call_threshold is not None:
+        raise ValueError("hard_call_threshold sets hard calls; genotype_encoding='dosage' keeps the dosages")
     two_bit = genotype_encoding == "2bit" and not sparse
     if two_bit and chunk_variants % 4:
         rounded = -(-chunk_variants // 4) * 4
@@ -415,18 +500,28 @@ def stream_pgen_to_zarr(
 
     readers = []
     n_variants_per_file = []
+    pvar_frames = []
+    plans = []
     for p in pgen_paths:
         b = _base(p)
         pgen_file = Path(b + ".pgen")
         if not pgen_file.exists():
             raise FileNotFoundError(f"PGEN file not found: {pgen_file}")
-        reader = pgenlib.PgenReader(bytes(str(pgen_file), "utf-8"))
+        pv = _read_pvar(Path(b + ".pvar"))
+        n_alt = _pvar_n_alt(pv)
+        # pgenlib reads records with several ALT alleles correctly only with their allele counts
+        offsets = None if (n_alt == 1).all() else np.concatenate(([0], np.cumsum(n_alt + 1))).astype(np.uintp)
+        reader = pgenlib.PgenReader(bytes(str(pgen_file), "utf-8"), allele_idx_offsets=offsets)
+        if offsets is not None and reader.get_variant_ct() != len(pv):
+            raise ValueError(f"{b}.pvar lists {len(pv):,} variants but {pgen_file} has {reader.get_variant_ct():,}.")
         nv = reader.get_variant_ct()
         ns = reader.get_raw_sample_ct()
         if max_variants:
             nv = min(nv, max_variants)
         n_variants_per_file.append(nv)
         readers.append((reader, ns, _base(p)))
+        pvar_frames.append(pv.iloc[:nv].copy())
+        plans.append(plan_records(n_alt[:nv], multiallelic))
         logger.info(f"  {pgen_file.name}: {ns:,} samples x {reader.get_variant_ct():,} variants " f"(using {nv:,})")
 
     raw_sample_counts = [ns for _, ns, _ in readers]
@@ -434,7 +529,8 @@ def stream_pgen_to_zarr(
         raise ValueError(f"All pgen files must have the same number of samples. " f"Got: {raw_sample_counts}")
     n_samples_total = raw_sample_counts[0]
     n_samples = min(max_samples, n_samples_total) if max_samples else n_samples_total
-    n_variants_total = sum(n_variants_per_file)
+    n_out_per_file = [nv if plan is None else len(plan[0]) for nv, plan in zip(n_variants_per_file, plans, strict=True)]
+    n_variants_total = sum(n_out_per_file)
 
     logger.info(f"Total: {n_samples:,} samples × {n_variants_total:,} variants " f"({'sparse' if sparse else 'dense'})")
 
@@ -455,22 +551,33 @@ def stream_pgen_to_zarr(
     psam.columns = psam.columns.astype(str)
     psam.index = psam.index.astype(str)
 
-    pvar_frames = []
-    for nv, (_, _, base) in zip(n_variants_per_file, readers, strict=False):
-        pvar_file = Path(base + ".pvar")
-        pv = _read_pvar(pvar_file)
-        pv = pv.iloc[:nv].copy()
-        pvar_frames.append(pv)
+    split_rows = []
+    for i, plan in enumerate(plans):
+        if plan is None:
+            split_rows.append(np.zeros(len(pvar_frames[i]), dtype=bool))
+        else:
+            pvar_frames[i], split = _split_pvar(pvar_frames[i], *plan)
+            split_rows.append(split)
     pvar = pd.concat(pvar_frames, ignore_index=True)
+    split_rows = np.concatenate(split_rows)
     if VAnn.index in pvar.columns:
         pvar.index = pvar[VAnn.index].astype(str)
         pvar.index.name = None
+        if split_rows.any():
+            # the records of a split site share their ID; the ALT allele keeps the index unique
+            index = pvar.index.to_numpy(dtype=object)
+            index[split_rows] = index[split_rows] + "_" + pvar[VAnn.a1].astype(str).to_numpy(dtype=object)[split_rows]
+            pvar.index = pd.Index(index.astype(str))
     else:
         pvar.index = pvar.index.astype(str)
 
     output_path = Path(output_path)
-    shuffle = "noshuffle" if two_bit else "bitshuffle"
-    codecs = () if compressor is None else (BloscCodec(cname=compressor, clevel=compression_level, shuffle=shuffle, typesize=1),)
+    shuffle = "noshuffle" if two_bit else ("shuffle" if dosage else "bitshuffle")
+    codecs = (
+        ()
+        if compressor is None
+        else (BloscCodec(cname=compressor, clevel=compression_level, shuffle=shuffle, typesize=4 if dosage else 1),)
+    )
 
     if sparse:
         if sparse_format not in ("csr", "csc"):
@@ -482,7 +589,9 @@ def stream_pgen_to_zarr(
         col_base = 0
         n_missing = 0
 
-        for (reader, n_raw, base), nv in zip(readers, n_variants_per_file, strict=False):
+        for (reader, n_raw, base), nv, plan, n_out in zip(
+            readers, n_variants_per_file, plans, n_out_per_file, strict=True
+        ):
             pgen_file = Path(base + ".pgen")
             logger.info(f"Reading (sparse) {pgen_file.name} ...")
             bytes_per_variant = n_raw
@@ -497,20 +606,21 @@ def stream_pgen_to_zarr(
                     width = end - start
                     buf = np.zeros((n_raw, width), dtype=np.int8)
                     reader.read_range(start, end, geno_int_out=buf, sample_maj=1)
-                    buf = buf[:n_samples, :]
+                    cols, lo, hi = _block_variants(plan, start, end)
+                    buf = _select_alleles(buf[:n_samples, :], reader, plan, cols, lo, hi, n_samples, dosages=False)
                     is_missing = buf < 0
                     buf[is_missing] = PGEN_MISSING
                     n_missing += int(is_missing.sum())
                     r, c = np.nonzero(buf)
                     if len(r):
                         row_chunks.append(r.astype(np.int32, copy=False))
-                        col_chunks.append((c + col_base).astype(np.int32, copy=False))
+                        col_chunks.append((c + col_base + lo).astype(np.int32, copy=False))
                         data_chunks.append(buf[r, c])
                     del buf
-                    col_base += width
                     pbar.update(width)
                     if i % 5 == 0:
                         gc.collect()
+            col_base += n_out
 
         logger.info(f"Concatenating {len(row_chunks)} COO chunks ...")
         row = np.concatenate(row_chunks) if row_chunks else np.empty(0, dtype=np.int32)
@@ -546,19 +656,22 @@ def stream_pgen_to_zarr(
             "X",
             shape=(n_samples, n_variants_total),
             chunks=(chunk_samples, chunk_variants),
-            dtype="i1",
+            dtype="f4" if dosage else "i1",
             filters=(Pack2Bit(),) if two_bit else None,
             compressors=codecs,
-            fill_value=0,
+            fill_value=np.nan if dosage else 0,
         )
         Xz.attrs["encoding-type"] = "array"
         Xz.attrs["encoding-version"] = "0.2.0"
 
-        col_offset, n_rounded, n_missing, has_dosages = 0, 0, 0, False
-        for (reader, n_raw, base), nv in zip(readers, n_variants_per_file, strict=False):
+        col_offset, n_uncalled, n_missing, has_dosages = 0, 0, 0, False
+        from_dosages = dosage or hard_call_threshold is not None
+        for (reader, n_raw, base), nv, plan, n_out in zip(
+            readers, n_variants_per_file, plans, n_out_per_file, strict=True
+        ):
             pgen_file = Path(base + ".pgen")
             logger.info(f"Reading (dense) {pgen_file.name} ...")
-            bytes_per_variant = 5 * n_raw if two_bit else n_raw
+            bytes_per_variant = 9 * n_raw if from_dosages else (5 * n_raw if two_bit else n_raw)
             max_vblock = max(100, int((memory_limit_gb * 1024**3) / bytes_per_variant))
             vblock = min(chunk_variants, max_vblock, nv)
             n_blocks = (nv + vblock - 1) // vblock
@@ -568,37 +681,53 @@ def stream_pgen_to_zarr(
                     start = i * vblock
                     end = min(start + vblock, nv)
                     width = end - start
-                    buf = np.zeros((n_raw, width), dtype=np.int8)
-                    reader.read_range(start, end, geno_int_out=buf, sample_maj=1)
-                    buf = buf[:n_samples, :]
-                    no_call = buf < 0
-                    if two_bit and (i == 0 or no_call.any()):
+                    cols, lo, hi = _block_variants(plan, start, end)
+                    if from_dosages or i == 0:
                         dos = np.empty((width, n_raw), dtype=np.float32)
                         reader.read_dosages_range(start, end, dos)
                         dos = dos.T[:n_samples, :]
                         has_dosages |= bool((np.rint(dos) != dos).any())
-                        codes, _, _ = to_genotype_codes(np.where(no_call, dos, 0), missing_value=-9)
-                        no_dosage = no_call & (dos == -9)
-                        n_rounded += int(no_call.sum() - no_dosage.sum())
-                        n_missing += int(no_dosage.sum())
-                        buf = np.where(no_call, codes, buf).astype(np.int8)
-                        del dos
+                        if from_dosages:
+                            dos = _select_alleles(dos, reader, plan, cols, lo, hi, n_samples, dosages=True)
+                    if dosage:
+                        block = np.where(dos == -9, np.float32(np.nan), dos)
+                        n_missing += int(np.isnan(block).sum())
+                    elif hard_call_threshold is not None:
+                        calls = hard_calls(dos, hard_call_threshold, missing_value=-9)
+                        uncalled = np.isnan(calls)
+                        n_uncalled += int((uncalled & (dos != -9)).sum())
+                        n_missing += int(uncalled.sum())
+                        block = np.where(uncalled, PGEN_MISSING, calls).astype(np.int8)
                     else:
-                        # missing calls stay missing: the int8 sentinel -1, code 3 in a 2-bit store
+                        buf = np.zeros((n_raw, width), dtype=np.int8)
+                        reader.read_range(start, end, geno_int_out=buf, sample_maj=1)
+                        block = _select_alleles(
+                            buf[:n_samples, :], reader, plan, cols, lo, hi, n_samples, dosages=False
+                        )
+                        no_call = block < 0
                         n_missing += int(no_call.sum())
-                        buf[no_call] = PGEN_MISSING
-                    Xz[:, col_offset + start : col_offset + end] = buf
-                    del buf
+                        block[no_call] = PGEN_MISSING
+                    if hi > lo:
+                        Xz[:, col_offset + lo : col_offset + hi] = block
+                    del block
                     pbar.update(width)
                     if i % 5 == 0:
                         gc.collect()
 
-            col_offset += nv
+            col_offset += n_out
 
-        if has_dosages or n_rounded:
+        if has_dosages and not from_dosages:
             warnings.warn(
-                "The PGEN carries imputed dosages; the 2-bit store keeps integer calls: PLINK's hard calls, "
-                f"and for {n_rounded:,} calls without a hard call the imputed dosage rounded to the nearest integer.",
+                "The PGEN carries imputed dosages; the store keeps PLINK's hard calls, and calls without a hard call "
+                "stay missing. Pass genotype_encoding='dosage' to keep the dosages, or hard_call_threshold to call "
+                "genotypes from them.",
+                UserWarning,
+                stacklevel=2,
+            )
+        if n_uncalled:
+            warnings.warn(
+                f"{n_uncalled:,} dosages lie more than hard_call_threshold={hard_call_threshold} from 0, 1 and 2 and "
+                "are stored as missing.",
                 UserWarning,
                 stacklevel=2,
             )
@@ -610,11 +739,14 @@ def stream_pgen_to_zarr(
                 stacklevel=2,
             )
         elif n_missing:
-            logger.warning(f"{n_missing:,} missing genotype calls stored as {PGEN_MISSING} (read back as nan).")
+            logger.warning(f"{n_missing:,} missing genotype calls stored as {'nan' if dosage else PGEN_MISSING}.")
         logger.info("Writing obs / var / metadata ...")
         ad.io.write_elem(root, "obs", psam)
         ad.io.write_elem(root, "var", pvar)
-        ad.io.write_elem(root, "uns", {"n_missing": n_missing})
+        uns = {"n_missing": n_missing}
+        if hard_call_threshold is not None:
+            uns["hard_call_threshold"] = hard_call_threshold
+        ad.io.write_elem(root, "uns", uns)
         # empty elements with AnnData's encoding metadata
         for gname in ["obsm", "varm", "obsp", "varp", "layers"]:
             ad.io.write_elem(root, gname, {})

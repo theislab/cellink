@@ -50,6 +50,32 @@ def test_validate_checks_variants_of_the_group_level():
         validate(hd)
 
 
+def test_validate_rejects_multiallelic_records_and_reports_split_sites():
+    import warnings
+
+    from cellink.pp import multiallelic_sites
+
+    adata = sim_adata()
+    gdata = sim_gdata(adata=adata)
+    gdata.var["pos"] = np.arange(gdata.n_vars) * 10
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert validate(HiData(G=gdata, C=adata, group_id="donor_id"))
+    assert not multiallelic_sites(gdata).any()
+
+    gdata.var.iloc[1, gdata.var.columns.get_loc("pos")] = gdata.var["pos"].iloc[0]
+    expected = np.zeros(gdata.n_vars, dtype=bool)
+    expected[:2] = True
+    np.testing.assert_array_equal(multiallelic_sites(gdata), expected)
+    with pytest.warns(UserWarning, match="2 variants at 1 multi-allelic sites"):
+        validate(HiData(G=gdata, C=adata, group_id="donor_id"))
+
+    gdata.var["a1"] = gdata.var["a1"].astype(str)
+    gdata.var.iloc[3, gdata.var.columns.get_loc("a1")] = "C,T"
+    with pytest.raises(HiDataSchemaError, match="1 variants with more than one ALT allele"):
+        validate(HiData(G=gdata, C=adata, group_id="donor_id"))
+
+
 @pytest.mark.parametrize(
     "tool",
     [
