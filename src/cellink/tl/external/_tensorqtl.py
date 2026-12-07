@@ -4,8 +4,10 @@ import importlib.util
 import logging
 import os
 import pickle
+import shlex
 import shutil
 import subprocess
+import sys
 from typing import Literal
 
 import numpy as np
@@ -13,10 +15,72 @@ import pandas as pd
 import scanpy as sc
 from anndata.utils import asarray
 
-from cellink._core import DonorData
-from cellink.io import to_plink
+from cellink._core import HiData
+from cellink._core.schema import require_genotypes
+from cellink._extras import missing_dependency_message
+from cellink.io import to_pgen
 
 logger = logging.getLogger(__name__)
+
+
+def _pandas_plink_read_plink(*args, **kwargs):
+    raise ImportError(
+        "tensorQTL reads PLINK 1 files with pandas-plink, which is not installed. "
+        "Give tensorQTL PGEN files, e.g. written with cellink.io.to_pgen."
+    )
+
+
+def _ensure_tensorqtl_importable() -> None:
+    """Import ``tensorqtl.genotypeio`` with a stub ``pandas_plink`` module when pandas-plink is missing."""
+    import sys
+    import types
+
+    if "tensorqtl.genotypeio" in sys.modules or importlib.util.find_spec("tensorqtl") is None:
+        return
+    if importlib.util.find_spec("pandas_plink") is not None:
+        return
+    shim = types.ModuleType("pandas_plink")
+    shim.read_plink = _pandas_plink_read_plink
+    sys.modules["pandas_plink"] = shim
+    try:
+        import tensorqtl.genotypeio  # noqa: F401
+    finally:
+        if sys.modules.get("pandas_plink") is shim:
+            del sys.modules["pandas_plink"]
+
+
+def _check_qvalue_stack() -> None:
+    """Raise unless tensorQTL can compute q-values in this environment.
+
+    tensorQTL's ``mode="cis"`` adds the ``qval`` column through rpy2 and the Bioconductor
+    package qvalue, and its command line silently leaves the column out when they are
+    missing. The check mirrors tensorQTL's own (R on ``PATH``, rpy2) and loads qvalue
+    through rpy2 in a separate interpreter, so a broken R/rpy2 link is caught as well.
+
+    Raises
+    ------
+    RuntimeError
+        If R, rpy2 or the R package qvalue is not usable.
+    """
+    if shutil.which("R") is None:
+        problem = "R is not on PATH"
+    elif importlib.util.find_spec("rpy2") is None:
+        problem = "rpy2 is not installed"
+    else:
+        check = subprocess.run(
+            [sys.executable, "-c", "from rpy2.robjects.packages import importr; importr('qvalue')"],
+            capture_output=True,
+            text=True,
+        )
+        lines = check.stderr.strip().splitlines()
+        problem = f"loading qvalue through rpy2 failed: {lines[-1] if lines else check.returncode}"
+        problem = problem if check.returncode != 0 else None
+    if problem:
+        raise RuntimeError(
+            f"mode='cis' needs R, the Bioconductor package qvalue and rpy2 for tensorQTL's q-values ({problem}), "
+            "the qval column that cis_independent and cis_susie filter on. "
+            "Install them, e.g. `mamba install -c conda-forge -c bioconda r-base bioconductor-qvalue rpy2`."
+        )
 
 
 def read_tensorqtl_results(
@@ -115,12 +179,13 @@ def build_known_cis_eqtls_from_tensorqtl(
         )
     snps = df["variant_id"].unique()
     genes_with_hits = df["gene"].unique()
-    known = pd.DataFrame(0, index=snps, columns=genes_with_hits, dtype=int)
-    known.values[
+    # fill a numpy array first: DataFrame.values is read-only under copy-on-write
+    values = np.zeros((len(snps), len(genes_with_hits)), dtype=int)
+    values[
         pd.Index(snps).get_indexer(df["variant_id"]),
         pd.Index(genes_with_hits).get_indexer(df["gene"]),
     ] = 1
-    return known
+    return pd.DataFrame(values, index=snps, columns=genes_with_hits)
 
 
 def _map_susie_with_prior_weights(
@@ -166,6 +231,8 @@ def _map_susie_with_prior_weights(
     ``(susie_summary_df, {phenotype_id: {pip, sets, converged, elbo, niter, lbf_variable}})``.
     """
     import torch
+
+    _ensure_tensorqtl_importable()
     from tensorqtl import genotypeio
     from tensorqtl.core import Residualizer, calculate_maf, impute_mean
     from tensorqtl.susie import susie as susie_fit
@@ -283,11 +350,12 @@ def _run_tensorqtl_python_api(
 ) -> pd.DataFrame | tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame] | tuple[dict, pd.DataFrame]:
     """Run TensorQTL via the Python API directly (no subprocess/file export)."""
     try:
+        _ensure_tensorqtl_importable()
         from tensorqtl import cis, post, susie, trans
     except ImportError as e:
         raise ImportError(
-            "tensorqtl is required for `run_tensorqtl` with `use_python_api=True`. "
-            "Install with `pip install tensorqtl`. Please also install rpy2 and R package qvalue."
+            missing_dependency_message("tensorqtl", "tensorqtl", "`run_tensorqtl` with `use_python_api=True`")
+            + " The q-values of mode='cis' also need rpy2 and the R package qvalue."
         ) from e
 
     if mode == "cis_nominal":
@@ -321,6 +389,7 @@ def _run_tensorqtl_python_api(
             prefix,
             covariates_df=covariates_df,
             interaction_df=interaction_term,
+            maf_threshold=maf_threshold,
             maf_threshold_interaction=maf_threshold_interaction,
             window=window,
         )
@@ -343,12 +412,14 @@ def _run_tensorqtl_python_api(
         results = (cis_qtl_pairs, cis_qtl_signif_pairs, cis_qtl_top_assoc)
 
     elif mode == "cis":
+        _check_qvalue_stack()
         results = cis.map_cis(
             genotype_df,
             variant_df,
             phenotype_df,
             phenotype_pos_df,
             covariates_df=covariates_df,
+            maf_threshold=maf_threshold,
             nperm=permutations,
             window=window,
             beta_approx=not disable_beta_approx,
@@ -378,6 +449,7 @@ def _run_tensorqtl_python_api(
             phenotype_df,
             phenotype_pos_df,
             covariates_df=covariates_df,
+            maf_threshold=maf_threshold,
             fdr=fdr,
             fdr_col="qval",
             nperm=permutations,
@@ -469,7 +541,7 @@ def _run_tensorqtl_python_api(
 
 
 def run_tensorqtl(
-    dd: DonorData,
+    hd: HiData,
     n_pcs: int = 50,
     mode: Literal["cis_nominal", "cis_independent", "cis", "trans", "cis_susie", "trans_susie"] = None,
     permutations: int = 10000,
@@ -511,12 +583,12 @@ def run_tensorqtl(
     prior_weights: dict[str, pd.Series] | None = None,
 ) -> pd.DataFrame | tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame] | tuple[dict, pd.DataFrame] | str:
     """
-    Run cis- or trans-QTL mapping using TensorQTL on donor-level aggregated expression and genotype data.
+    Run cis- or trans-QTL mapping using TensorQTL on group-level aggregated expression and genotype data.
 
     Parameters
     ----------
-    dd : DonorData
-        DonorData object containing single-cell gene expression (`dd.C`) and donor-level genotype data (`dd.G`).
+    hd : HiData
+        HiData object containing single-cell gene expression (`hd.C`) and group-level genotype data (`hd.G`).
     mode : {'cis_nominal', 'cis_independent',
             'cis', 'trans', 'cis_susie', 'trans_susie'}, optional
         Type of QTL analysis to perform.
@@ -547,11 +619,16 @@ def run_tensorqtl(
         project's own cis-mode runs silently used exactly that substitute
         for weeks before it was caught, hence no fallback exists anymore).
     window : int, default=1000000
-        Genomic window (in base pairs) around phenotype for filtering cis effects.
+        cis window in base pairs. Variants at 1-based positions in
+        ``[start - window, end + window]`` of the gene's ``hd.C.var`` ``start``/``end`` (1-based,
+        inclusive) are tested, i.e. the gene body ± ``window``; set ``start == end`` (e.g. the TSS)
+        for a window centred on one position. In ``mode="trans"`` pairs within this window are
+        removed (tensorQTL's command line always removes ±5 Mb instead).
     pval_threshold : float, default=1e-5
         P-value threshold for reporting significant QTL associations.
     maf_threshold : float, default=0
-        Minimum allele frequency threshold for variants in QTL analysis.
+        Minimum minor allele frequency of the variants tested, in both the command line and the
+        Python API workflow.
     maf_threshold_interaction : float, default=0.05
         MAF threshold for interaction terms in `cis_nominal` mode.
     best_only : bool, default=False
@@ -580,32 +657,36 @@ def run_tensorqtl(
         If True, warnings are issued for monomorphic variants.
     n_pcs : int, default=50
         Number of principal components to compute from single-cell expression data, donor-aggregated
-        (mean) into dd.G.obsm["X_pca"]. Only computed when "X_pca" is itself listed in
+        (mean) into hd.G.obsm["X_pca"]. Only computed when "X_pca" is itself listed in
         additional_covariates; otherwise unused.
     encode_sex : bool, default=True
-        If True, includes donor sex as a covariate.
+        If True, includes donor sex (``hd.G.obs["sex"]``) as a covariate. Raises if any donor has no sex.
     encode_age : bool, default=True
         If True, includes donor age (z-normalized if needed) as a covariate.
     additional_covariates : list of str, optional
-        Additional covariates from `dd.G.obs` or `dd.G.obsm` to include in the model.
+        Additional covariates from `hd.G.obs` or `hd.G.obsm` to include in the model. No intercept
+        column is added: tensorQTL centers expression, genotypes and covariates. Constant
+        covariates are dropped with a warning, and without any covariate tensorQTL only centers
+        (not supported by the SuSiE modes). Covariates with missing values raise a ValueError.
     dtype : str, default="float32"
         Data type to cast covariates and matrices for QTL model input.
     use_python_api : bool, default=False
         If True, runs TensorQTL directly via its Python API without exporting intermediate files or
-        invoking a subprocess. Genotypes are loaded from `dd.G` in memory. If False (default), the
+        invoking a subprocess. Genotypes are loaded from `hd.G` in memory. If False (default), the
         CLI-based workflow is used, which exports PLINK, phenotype, and covariate files and calls
         TensorQTL via subprocess.
     run : bool, default=True
-        If True, executes the TensorQTL command. If False, returns the constructed command as a string.
-        Only applies when `use_python_api=False`.
+        If True, executes the TensorQTL command with the current Python interpreter. If False, only
+        writes the input files and returns the constructed command as a string. Only applies when
+        `use_python_api=False`.
     read_results : bool, default=True
         If True, reads and returns the result files. If False, returns the paths to the output files.
         Only applies when `use_python_api=False`.
-    save_cmd_file : bool, default=False
-        If True, saves the constructed TensorQTL command to a file instead of printing.
+    save_cmd_file : str, optional
+        With ``run=False``, also writes the constructed TensorQTL command to this file.
         Only applies when `use_python_api=False`.
     plink_export_kwargs : dict, optional
-        Additional keyword arguments for `to_plink` function.
+        Additional keyword arguments for :func:`cellink.io.to_pgen`.
         Only applies when `use_python_api=False`.
     remove_intermediate_files : bool, default=True
         If True, removes the intermediate files.
@@ -638,11 +719,15 @@ def run_tensorqtl(
     Raises
     ------
     ImportError
-        If required dependencies (`plink2`, `tensorqtl`) are not found in system path.
-
+        If tensorqtl is not installed.
+    RuntimeError
+        If ``mode="cis"`` is run without R, the R package qvalue and rpy2, which tensorQTL needs
+        for the q-values.
     ValueError
-        If required parameters (`prefix`, `cis_output`, `susie_loci`) are not provided for the selected mode.
+        If required parameters (`prefix`, `cis_output`, `susie_loci`) are not provided for the selected
+        mode, or a covariate is missing for some donors.
     """
+    require_genotypes(hd)
     if plink_export_kwargs is None:
         plink_export_kwargs = {}
 
@@ -656,28 +741,31 @@ def run_tensorqtl(
             )
 
     if additional_covariates and "X_pca" in additional_covariates:
-        if "X_pca" not in dd.C.obsm:
+        if "X_pca" not in hd.C.obsm:
             logger.info("Calculating PCA.")
-            sc.pp.pca(dd.C, n_comps=n_pcs)
-        if "X_pca" not in dd.G.obsm:
-            dd.aggregate(obsm="X_pca", key_added="X_pca", func="mean", verbose=True)
+            sc.pp.pca(hd.C, n_comps=n_pcs)
+        if "X_pca" not in hd.G.obsm:
+            hd.aggregate(obsm="X_pca", key_added="X_pca", func="mean", verbose=True)
 
-    dd.aggregate(key_added="PB", sync_var=True, verbose=True)
+    hd.aggregate(key_added="PB", sync_var=True, verbose=True)
 
-    phenotype_df = dd.G.obsm["PB"].T
+    phenotype_df = hd.G.obsm["PB"].T
     phenotype_df.index.name = "Geneid"
-    phenotype_pos_df = dd.C.var[["chrom", "start", "end"]].rename(columns={"chrom": "chr"})
+    phenotype_pos_df = hd.C.var[["chrom", "start", "end"]].rename(columns={"chrom": "chr"})
     phenotype_pos_df["Geneid"] = phenotype_pos_df.index
 
+    # no intercept column: tensorQTL centers every covariate, which turns a constant column into zeros
     covariate_list = []
-    covariate_list.append(pd.DataFrame(np.ones((dd.shape[0], 1)), columns=["intercept"], index=phenotype_df.columns))
 
     if encode_sex:
-        sex_codes = dd.G.obs["sex"].astype("category").cat.codes
+        n_missing = int(hd.G.obs["sex"].isna().sum())
+        if n_missing:
+            raise ValueError(f"{n_missing} donor(s) have no sex in hd.G.obs; drop them or pass encode_sex=False.")
+        sex_codes = hd.G.obs["sex"].astype("category").cat.codes
         covariate_list.append(pd.DataFrame(sex_codes.values, columns=["sex"], index=phenotype_df.columns))
 
     if encode_age:
-        age_values = dd.G.obs[["age"]].values.astype(dtype)
+        age_values = hd.G.obs[["age"]].values.astype(dtype)
         mean = age_values.mean()
         std = age_values.std()
         tolerance = 1e-2
@@ -689,13 +777,13 @@ def run_tensorqtl(
 
     if additional_covariates:
         for cov in additional_covariates:
-            if cov in dd.G.obs.columns:
+            if cov in hd.G.obs.columns:
                 covariate_df = pd.DataFrame(
-                    dd.G.obs[[cov]].values.astype(dtype), columns=[cov], index=phenotype_df.columns
+                    hd.G.obs[[cov]].values.astype(dtype), columns=[cov], index=phenotype_df.columns
                 )
                 covariate_list.append(covariate_df)
-            elif cov in dd.G.obsm:
-                cov_matrix = asarray(dd.G.obsm[cov]).astype(dtype)
+            elif cov in hd.G.obsm:
+                cov_matrix = asarray(hd.G.obsm[cov]).astype(dtype)
                 if cov_matrix.ndim == 1:
                     covariate_list.append(pd.DataFrame(cov_matrix, columns=[cov], index=phenotype_df.columns))
                 else:
@@ -707,16 +795,37 @@ def run_tensorqtl(
                         )
                     )
             else:
-                raise ValueError(f"Covariate '{cov}' not found in dd.G.obs or dd.G.obsm.")
+                raise ValueError(f"Covariate '{cov}' not found in hd.G.obs or hd.G.obsm.")
 
-    covariates_df = pd.concat(covariate_list, axis=1)
+    covariates_df = pd.concat(covariate_list, axis=1) if covariate_list else None
+    if covariates_df is not None:
+        missing = covariates_df.columns[covariates_df.isna().any()].tolist()
+        if missing:
+            raise ValueError(f"Covariate(s) {missing} are missing for some donors; drop those donors or leave them out.")
+        constant = covariates_df.columns[covariates_df.nunique() <= 1].tolist()
+        if constant:
+            logger.warning(f"Dropping constant covariate(s) {constant}: tensorQTL centers covariates, so they are zero.")
+            covariates_df = covariates_df.drop(columns=constant)
+        if covariates_df.shape[1] == 0:
+            covariates_df = None
+    if covariates_df is None and mode in ("cis_susie", "trans_susie"):
+        raise ValueError(f"mode={mode!r} needs at least one covariate (encode_sex, encode_age or additional_covariates).")
 
     if use_python_api:
         if importlib.util.find_spec("tensorqtl") is None:
-            raise ImportError("tensorqtl is required for `run_tensorqtl`. Please install it.")
+            raise ImportError(missing_dependency_message("tensorqtl", "tensorqtl", "`run_tensorqtl`"))
 
-        genotype_df = pd.DataFrame(dd.G.X.T, index=dd.G.var.index, columns=dd.G.obs.index)
-        variant_df = dd.G.var[["chrom", "pos"]].copy()
+        X = hd.G.X
+        X = X.toarray() if hasattr(X, "toarray") else np.asarray(X)
+        # tensorQTL imputes only -9
+        if np.issubdtype(X.dtype, np.integer):
+            X = X.astype(np.int8, copy=True)
+            X[X < 0] = -9
+        else:
+            X = X.astype(np.float32, copy=True)
+            X[~np.isfinite(X) | (X < 0)] = -9
+        genotype_df = pd.DataFrame(X.T, index=hd.G.var.index, columns=hd.G.obs.index)
+        variant_df = hd.G.var[["chrom", "pos"]].copy()
         variant_df["index"] = range(len(variant_df))
 
         return _run_tensorqtl_python_api(
@@ -747,10 +856,10 @@ def run_tensorqtl(
         )
 
     if run:
-        if shutil.which("plink2") is None:
-            raise ImportError("plink2 is required for `run_tensorqtl`. Please install it.")
         if importlib.util.find_spec("tensorqtl") is None:
-            raise ImportError("tensorqtl is required for `run_tensorqtl`. Please install it.")
+            raise ImportError(missing_dependency_message("tensorqtl", "tensorqtl", "`run_tensorqtl`"))
+        if mode == "cis":
+            _check_qvalue_stack()
 
     args = {
         "permutations": permutations,
@@ -781,14 +890,24 @@ def run_tensorqtl(
     if not os.path.isfile(f"{prefix}_phenotype.bed.gz") or overwrite_phenotype_export:
         phenotype_write_df = pd.concat([phenotype_pos_df, phenotype_df], axis=1)
         phenotype_write_df = phenotype_write_df.rename(columns={"chr": "#chr"})
-        phenotype_write_df = phenotype_write_df.groupby("#chr", sort=False, group_keys=False).apply(
-            lambda x: x.sort_values(["start", "end"])
+        # BED start is 0-based
+        phenotype_write_df["start"] = phenotype_write_df["start"] - 1
+        # chromosomes in order of first appearance, genes sorted by position within each
+        chrom_rank = pd.Categorical(
+            phenotype_write_df["#chr"], categories=pd.unique(phenotype_write_df["#chr"]), ordered=True
+        ).codes
+        phenotype_write_df = (
+            phenotype_write_df.assign(_chrom_rank=chrom_rank)
+            .sort_values(["_chrom_rank", "start", "end"], kind="stable")
+            .drop(columns="_chrom_rank")
         )
         with gzip.open(f"{prefix}_phenotype.bed.gz", "wt") as f:
             f.write("\t".join(phenotype_write_df.columns.tolist()) + "\n")
             phenotype_write_df.to_csv(f, sep="\t", header=False, index=False)
 
-    if not os.path.isfile(f"{prefix}_donor_features.tsv") or overwrite_covariates_export:
+    if covariates_df is not None and (
+        not os.path.isfile(f"{prefix}_donor_features.tsv") or overwrite_covariates_export
+    ):
         covariates_export_df = covariates_df.copy()
         covariates_export_df.index.name = "iid"
         covariates_export_df = covariates_export_df.T
@@ -798,42 +917,45 @@ def run_tensorqtl(
     covar = f"{prefix}_donor_features.tsv"
     pheno = f"{prefix}_phenotype.bed.gz"
 
-    if not os.path.isfile(f"{prefix}.pgen") or overwrite_plink_export:
-        to_plink(dd.G, prefix, **plink_export_kwargs)
-        cmd_plink_conversion = f"plink2 --bfile {geno} --make-pgen --out {geno}"
-        subprocess.run(cmd_plink_conversion, check=True, shell=True)
+    # tensorQTL reads the genotypes from {prefix}.pgen/.pvar/.psam
+    has_pgen = all(os.path.isfile(f"{prefix}.{ext}") for ext in ("pgen", "psam", "pvar"))
+    if not has_pgen or overwrite_plink_export:
+        to_pgen(hd.G, prefix, **{"dosages": None if dosages else False, **plink_export_kwargs})
 
-    cmd = f"python -m tensorqtl {geno} {pheno} {prefix} --covariates {covar} --mode {mode}"
+    cmd = [sys.executable, "-m", "cellink.tl.external._tensorqtl_main", geno, pheno, prefix]
+    if covariates_df is not None:
+        cmd += ["--covariates", covar]
+    cmd += ["--mode", mode]
 
     for key, value in args.items():
         if isinstance(value, bool) and value:
-            cmd += f" --{key}"
+            cmd.append(f"--{key}")
         elif value is not None and not isinstance(value, bool):
-            cmd += f" --{key} {value}"
+            cmd += [f"--{key}", str(value)]
 
     if mode == "cis_nominal":
         if interaction_df is not None:
-            cmd += f" --interaction {interaction_df}"
+            cmd += ["--interaction", str(interaction_df)]
         if cis_output is not None:
-            cmd += f" --cis_output {cis_output}"
+            cmd += ["--cis_output", str(cis_output)]
     elif mode == "cis_independent":
         if cis_output is None:
             raise ValueError("cis_output can't be None in mode 'cis_independent'. Please provide a valid path.")
-        cmd += f" --cis_output {cis_output}"
+        cmd += ["--cis_output", str(cis_output)]
     elif mode == "cis_susie":
         if cis_output is None:
             raise ValueError("cis_output can't be None in mode 'cis_susie'. Please provide a valid path.")
-        cmd += f" --cis_output {cis_output}"
+        cmd += ["--cis_output", str(cis_output)]
     elif mode == "trans_susie":
         if susie_loci is None:
             raise ValueError("susie_loci can't be None in mode 'trans_susie'. Please provide a valid path.")
-        cmd += f" --susie_loci {susie_loci}"
+        cmd += ["--susie_loci", str(susie_loci)]
 
     if run:
-        subprocess.run(cmd, check=True, shell=True)
+        subprocess.run(cmd, check=True)
 
         if remove_intermediate_files:
-            extensions = [".bim", ".fam", ".bed", ".pgen", ".psam", ".pvar", "_donor_features.tsv", "_phenotype.bed.gz"]
+            extensions = [".pgen", ".psam", ".pvar", "_donor_features.tsv", "_phenotype.bed.gz"]
             for ext in extensions:
                 filename = prefix + ext
                 if os.path.isfile(filename):
@@ -841,19 +963,22 @@ def run_tensorqtl(
 
         if read_results:
             results = read_tensorqtl_results(prefix, mode, cis_output=cis_output, interaction_df=interaction_df)
+        else:
+            inputs = {prefix + ext for ext in (".pgen", ".psam", ".pvar")}
+            results = sorted(p for p in glob.glob(f"{glob.escape(prefix)}.*") if p not in inputs)
 
         return results
 
     else:
+        cmd = shlex.join(cmd)
         if save_cmd_file:
             with open(save_cmd_file, "w") as f:
                 f.write(cmd + "\n")
-        else:
-            return cmd
+        return cmd
 
 
 def run_dense_trans_scan(
-    dd: DonorData,
+    hd: HiData,
     variant_id: str,
     gene_of_interest: str | None = None,
     n_pcs: int = 20,
@@ -869,7 +994,7 @@ def run_dense_trans_scan(
     """
     Dense, unfiltered genome-wide trans-QTL scan of one fixed variant against every gene.
 
-    A thin, specific mode of ``run_tensorqtl``: subsets ``dd.G`` to exactly
+    A thin, specific mode of ``run_tensorqtl``: subsets ``hd.G`` to exactly
     one variant and calls ``run_tensorqtl(..., mode="trans", pval_threshold=1.0)``,
     which bypasses TensorQTL's own sparse write-time filter (normally, trans
     mode only keeps pairs below some p-value threshold). The result is the
@@ -879,18 +1004,18 @@ def run_dense_trans_scan(
 
     Parameters
     ----------
-    dd : DonorData
-        DonorData object containing single-cell gene expression (`dd.C`) and
-        donor-level genotype data (`dd.G`). Both are used as-is; any
+    hd : HiData
+        HiData object containing single-cell gene expression (`hd.C`) and
+        group-level genotype data (`hd.G`). Both are used as-is; any
         celltype/expression-level filtering is the caller's responsibility.
     variant_id : str
         The single variant to test against every gene, matched exactly
-        against ``dd.G.var_names``.
+        against ``hd.G.var_names``.
     gene_of_interest : str, optional
         If given, logs that gene's rank and p-value in the returned scan
         (or a warning if it's absent, e.g. excluded by ``window``).
     n_pcs : int, default=20
-        Number of leading genotype PCs kept from ``dd.G.obsm["gPCs"]`` (if
+        Number of leading genotype PCs kept from ``hd.G.obsm["gPCs"]`` (if
         present) when passed through as an additional covariate.
     window : int, default=1_000_000
         Genomic window (in base pairs) used to drop pairs where the variant
@@ -904,18 +1029,18 @@ def run_dense_trans_scan(
         Number of phenotype-variant pairs processed per batch, passed
         through to ``run_tensorqtl``.
     encode_sex : bool, optional
-        If True, includes donor sex as a covariate (donors with missing sex
-        are dropped first, since PLINK export hard-casts sex to int32). If
-        None (default), auto-detected from whether ``dd.G.obs["sex"])`` has
-        any real signal.
+        If True, includes donor sex as a covariate; donors with missing sex
+        are dropped first, since ``run_tensorqtl`` rejects a sex covariate
+        with missing values. If None (default), auto-detected from whether
+        ``hd.G.obs["sex"]`` has any real signal.
     encode_age : bool, default=False
         If True, includes donor age as a covariate. Default False, matching
         this scan's typical use as a discovery/ranking tool rather than a
         fully covariate-adjusted association test.
     additional_covariates : list of str, optional
-        Additional covariates from `dd.G.obs` or `dd.G.obsm` to include in
+        Additional covariates from `hd.G.obs` or `hd.G.obsm` to include in
         the model. If None (default), ``"gPCs"`` is used automatically when
-        present in ``dd.G.obsm``.
+        present in ``hd.G.obsm``.
     prefix : str, optional
         File prefix for intermediate files. Only used when
         ``use_python_api=False``; unused (no files are written) otherwise.
@@ -930,45 +1055,45 @@ def run_dense_trans_scan(
     pd.DataFrame
         One row per gene, columns as returned by ``run_tensorqtl(mode="trans")``
         (``phenotype_id``, ``variant_id``, ``beta``, ``pval``, ...) plus
-        ``chrom``/``start``/``end`` (from ``dd.C.var``) and ``rank_by_pval``
+        ``chrom``/``start``/``end`` (from ``hd.C.var``) and ``rank_by_pval``
         (1 = lowest p-value), sorted by ascending p-value.
 
     Raises
     ------
     ValueError
-        If ``variant_id`` does not match exactly one entry in ``dd.G.var_names``.
+        If ``variant_id`` does not match exactly one entry in ``hd.G.var_names``.
     """
-    var_mask = np.asarray(dd.G.var_names == variant_id)
+    var_mask = np.asarray(require_genotypes(hd).var_names == variant_id)
     n_hits = int(var_mask.sum())
     if n_hits != 1:
-        raise ValueError(f"expected exactly 1 match for variant_id={variant_id!r} in dd.G.var_names, found {n_hits}")
+        raise ValueError(f"expected exactly 1 match for variant_id={variant_id!r} in hd.G.var_names, found {n_hits}")
 
-    G_target = dd.G[:, var_mask].copy()
-    dd_scan = DonorData(G=G_target, C=dd.C, donor_id=dd.donor_id)
+    G_target = hd.G[:, var_mask].copy()
+    hd_scan = HiData(G=G_target, C=hd.C, group_id=hd.group_id)
 
     if encode_sex is None:
-        encode_sex = "sex" in dd_scan.G.obs.columns and dd_scan.G.obs["sex"].notna().any()
-    if encode_sex and "sex" in dd_scan.G.obs.columns and dd_scan.G.obs["sex"].isna().any():
-        n_before = dd_scan.G.n_obs
-        dd_scan = DonorData(
-            G=dd_scan.G[dd_scan.G.obs["sex"].notna()].copy(), C=dd_scan.C, donor_id=dd_scan.donor_id
+        encode_sex = "sex" in hd_scan.G.obs.columns and hd_scan.G.obs["sex"].notna().any()
+    if encode_sex and "sex" in hd_scan.G.obs.columns and hd_scan.G.obs["sex"].isna().any():
+        n_before = hd_scan.G.n_obs
+        hd_scan = HiData(
+            G=hd_scan.G[hd_scan.G.obs["sex"].notna()].copy(), C=hd_scan.C, group_id=hd_scan.group_id
         )
         logger.info(
-            f"run_dense_trans_scan: dropped {n_before - dd_scan.G.n_obs} donor(s) with missing sex "
-            "(needed for sex-covariate PLINK export)."
+            f"run_dense_trans_scan: dropped {n_before - hd_scan.G.n_obs} donor(s) with missing sex "
+            "(sex is a covariate)."
         )
 
-    if "gPCs" in dd_scan.G.obsm:
-        dd_scan.G.obsm["gPCs"] = dd_scan.G.obsm["gPCs"][:, :n_pcs]
+    if "gPCs" in hd_scan.G.obsm:
+        hd_scan.G.obsm["gPCs"] = hd_scan.G.obsm["gPCs"][:, :n_pcs]
     if additional_covariates is None:
-        additional_covariates = ["gPCs"] if "gPCs" in dd_scan.G.obsm else None
+        additional_covariates = ["gPCs"] if "gPCs" in hd_scan.G.obsm else None
 
     logger.info(
-        f"run_dense_trans_scan: dense trans scan of {variant_id!r} against {dd_scan.C.n_vars} genes "
-        f"({dd_scan.G.n_obs} donors); mode='trans', pval_threshold=1.0."
+        f"run_dense_trans_scan: dense trans scan of {variant_id!r} against {hd_scan.C.n_vars} genes "
+        f"({hd_scan.G.n_obs} donors); mode='trans', pval_threshold=1.0."
     )
     df = run_tensorqtl(
-        dd_scan,
+        hd_scan,
         mode="trans",
         pval_threshold=1.0,
         maf_threshold=maf_threshold,
@@ -982,7 +1107,7 @@ def run_dense_trans_scan(
         use_python_api=use_python_api,
     )
 
-    gene_pos = dd_scan.C.var[["chrom", "start", "end"]].copy()
+    gene_pos = hd_scan.C.var[["chrom", "start", "end"]].copy()
     gene_pos.index.name = "phenotype_id"
     df = df.merge(gene_pos, left_on="phenotype_id", right_index=True, how="left")
     df = df.sort_values("pval").reset_index(drop=True)
@@ -998,7 +1123,7 @@ def run_dense_trans_scan(
         else:
             logger.warning(
                 f"run_dense_trans_scan: {gene_of_interest} not found in the scan output "
-                f"({len(goi_row)} rows); likely excluded by the cis-window filter or absent from dd.C."
+                f"({len(goi_row)} rows); likely excluded by the cis-window filter or absent from hd.C."
             )
 
     return df

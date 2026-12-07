@@ -4,14 +4,15 @@ import subprocess
 
 import pandas as pd
 
-from cellink._core import DonorData
+from cellink._core import HiData
+from cellink._core.schema import require_genotypes
 from cellink.io import to_plink
 
 logger = logging.getLogger(__name__)
 
 
 def calculate_pcs(
-    dd: DonorData,
+    hd: HiData,
     prefix: str,
     out: str = None,
     num_pcs: int = 10,
@@ -24,8 +25,8 @@ def calculate_pcs(
 
     Parameters
     ----------
-    dd : DonorData
-        Object containing donor-level genotype (`dd.G`) and cell-level expression data (`dd.C`).
+    hd : HiData
+        Object containing group-level genotype (`hd.G`) and cell-level expression data (`hd.C`).
     prefix : str
         Prefix to PLINK binary files (.bed/.bim/.fam).
     out : str, optional
@@ -53,13 +54,13 @@ def calculate_pcs(
     if out is None:
         out = f"{prefix}_pca"
 
-    to_plink(dd.G, prefix, **plink_export_kwargs)
+    to_plink(require_genotypes(hd), prefix, **plink_export_kwargs)
 
     cmd = ["plink", "--bfile", prefix, "--pca", str(num_pcs), "--out", out]
 
     if run:
         subprocess.run(cmd, check=True)
-        pc_df = pd.read_csv(f"{out}.eigenvec", delim_whitespace=True, header=None)
+        pc_df = pd.read_csv(f"{out}.eigenvec", sep=r"\s+", header=None)
         pc_df.columns = ["FID", "IID"] + [f"PC{i+1}" for i in range(num_pcs)]
         return pc_df
     else:

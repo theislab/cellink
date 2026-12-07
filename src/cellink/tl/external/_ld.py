@@ -4,14 +4,15 @@ import subprocess
 
 import pandas as pd
 
-from cellink._core import DonorData
+from cellink._core import HiData
+from cellink._core.schema import require_genotypes
 from cellink.io import to_plink
 
 logger = logging.getLogger(__name__)
 
 
 def calculate_ld(
-    dd: DonorData,
+    hd: HiData,
     prefix: str,
     out: str = None,
     window_kb: int = 500,
@@ -26,8 +27,8 @@ def calculate_ld(
 
     Parameters
     ----------
-    dd : DonorData
-        Object containing donor-level genotype (`dd.G`) and cell-level expression data (`dd.C`).
+    hd : HiData
+        Object containing group-level genotype (`hd.G`) and cell-level expression data (`hd.C`).
     prefix : str
         PLINK binary file prefix (.bed/.bim/.fam).
     out : str, optional
@@ -59,7 +60,7 @@ def calculate_ld(
     if out is None:
         out = f"{prefix}_ld"
 
-    to_plink(dd.G, prefix, **plink_export_kwargs)
+    to_plink(require_genotypes(hd), prefix, **plink_export_kwargs)
 
     cmd = [
         "plink",
@@ -78,7 +79,7 @@ def calculate_ld(
 
     if run:
         subprocess.run(cmd, check=True)
-        ld_df = pd.read_csv(f"{out}.ld", delim_whitespace=True)
+        ld_df = pd.read_csv(f"{out}.ld", sep=r"\s+")
         return ld_df
     else:
         if save_cmd_file:

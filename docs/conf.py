@@ -99,6 +99,7 @@ source_suffix = {
 intersphinx_mapping = {
     "python": ("https://docs.python.org/3", None),
     "anndata": ("https://anndata.readthedocs.io/en/stable/", None),
+    "hidata": ("https://hidata.readthedocs.io/en/latest/", None),
     "scanpy": ("https://scanpy.readthedocs.io/en/stable/", None),
     "numpy": ("https://numpy.org/doc/stable/", None),
     "matplotlib": ("https://matplotlib.org/stable/", None),
@@ -121,6 +122,9 @@ html_static_path = ["_static"]
 html_css_files = ["css/custom.css"]
 
 html_title = project_name
+html_logo = "_static/img/cellink-logo.svg"
+html_favicon = "_static/img/cellink-logo-mark.svg"
+ogp_social_cards = {"image": "_static/img/cellink-logo.png"}
 
 html_theme_options = {
     "repository_url": repository_url,

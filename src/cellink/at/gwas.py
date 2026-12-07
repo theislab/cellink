@@ -7,7 +7,7 @@ import numpy as np
 import scipy.linalg as la
 import scipy.stats as st
 
-from cellink._core import DonorData
+from cellink._core import HiData
 from cellink.at.base_model import align_to_index, fetch_raw_slot, observation_index, to_numpy, variant_matrix
 from cellink.at.utils import ensure_float64_array
 
@@ -22,8 +22,8 @@ class GWAS:
         Y: str,
         F: str | None = None,
         *,
-        data: DonorData | anndata.AnnData,
-        target_level: Literal["donor", "cell"] | None = None,
+        data: HiData | anndata.AnnData,
+        target_level: Literal["group", "cell"] | None = None,
     ) -> None:
         """
         Initialize the GWAS class.
@@ -37,10 +37,10 @@ class GWAS:
                 covariates. If not specified, an intercept-only column is used.
                 A formula string (e.g. ``"age + sex"``) resolved against `data`;
                 an intercept column is kept for the formula.
-            data : DonorData or AnnData
+            data : HiData or AnnData
                 Data container `Y`/`F` are resolved against.
-            target_level : {"donor", "cell"}, optional
-                Required when `data` is a `DonorData`, since a `DonorData` has
+            target_level : {"group", "cell"}, optional
+                Required when `data` is a `HiData`, since a `HiData` has
                 values at both levels.
 
         Notes
@@ -53,12 +53,12 @@ class GWAS:
                 * F has two dimensions (either a column vector to model intercept or a matrix with covariates)
                 * F has the same number of rows as Y
         """
-        if isinstance(data, DonorData) and target_level == "cell":
+        if isinstance(data, HiData) and target_level == "cell":
             raise ValueError(
                 "GWAS reads variants from `dd.G.X`, which is one row per donor, so a cell-level "
                 "phenotype would pair each genotype with many cells and treat them as independent "
-                'observations. Aggregate the phenotype instead (Y="dmean(<gene>)", '
-                'target_level="donor"), or use StructLMM, which models the cell-level structure.'
+                'observations. Aggregate the phenotype instead (Y="group_mean(<gene>)", '
+                'target_level="group"), or use StructLMM, which models the cell-level structure.'
             )
 
         Y_df = fetch_raw_slot(data, Y, "Y", target_level=target_level, add_intercept=False)
@@ -110,10 +110,10 @@ class GWAS:
         self.beta_F0 = np.dot(self.A0i, self.FY)
         self.s20 = (self.YY - np.einsum("kp,kp->p", self.FY, self.beta_F0)) / self.df
 
-    def test_association(self, data: DonorData | anndata.AnnData) -> None:
+    def test_association(self, data: HiData | anndata.AnnData) -> None:
         """Test association between the phenotype and every variant in `data`.
 
-        Each variant is a column of `data.G.X` (DonorData) or `data.X` (AnnData), and
+        Each variant is a column of `data.G.X` (HiData) or `data.X` (AnnData), and
         is tested independently of the others, one by one. The test is a likelihood
         ratio test,
 
@@ -126,7 +126,7 @@ class GWAS:
 
         Parameters
         ----------
-        data : DonorData | anndata.AnnData
+        data : HiData | anndata.AnnData
             input data
         """
         G = align_to_index(variant_matrix(data), observation_index(data), self._obs_index)

@@ -9,7 +9,7 @@ import pandas as pd
 import scipy.linalg as la
 from tqdm import tqdm
 
-from cellink._core import DonorData
+from cellink._core import HiData
 from cellink.at.base_model import align_to_index, fetch_raw_slot, to_numpy, variant_matrix
 from cellink.at.utils import compute_eigenvals, davies_pvalue, ensure_float64_array
 
@@ -31,8 +31,8 @@ class StructLMM:
         F: str | None = None,
         verbose: bool = False,
         *,
-        data: DonorData | anndata.AnnData,
-        target_level: Literal["donor", "cell"] | None = None,
+        data: HiData | anndata.AnnData,
+        target_level: Literal["group", "cell"] | None = None,
     ) -> None:
         """Initialize the StructLMM class.
 
@@ -44,21 +44,21 @@ class StructLMM:
             Environment (context) design, resolved against `data` as an
             ``(n_samples, n_environments)`` matrix -- not a covariance. A one-hot of a
             cell state is ``"cell_state - 1"``; per-donor cell-type proportions are
-            ``"dmean(celltype) - 1"``. No intercept column is added, since a constant
+            ``"group_mean(celltype) - 1"``. No intercept column is added, since a constant
             environment carries no interaction.
         F : str, optional
             Covariates, resolved against `data` with an intercept column kept. If
             omitted, an intercept-only mean model is used.
         verbose: bool, optional
             Show a progress bar over variants on the exact path.
-        data : DonorData or AnnData
+        data : HiData or AnnData
             Container `y`/`E`/`F` are resolved against.
-        target_level : {"donor", "cell"}, optional
-            Level to resolve at. Required for a `DonorData`: unlike GWAS and Skat, a
-            GxE model is meaningful at either level (a cell-state `E` or a donor-level
+        target_level : {"group", "cell"}, optional
+            Level to resolve at. Required for a `HiData`: unlike GWAS and Skat, a
+            GxE model is meaningful at either level (a cell-state `E` or a group-level
             one), so there is no sensible default to pick for you.
         """
-        assert isinstance(data, anndata.AnnData | DonorData), "data must be an anndata.AnnData or a DonorData"
+        assert isinstance(data, anndata.AnnData | HiData), "data must be an anndata.AnnData or a HiData"
         assert isinstance(y, str), "y must be a string"
         assert isinstance(E, str), "E must be a string"
 
@@ -88,15 +88,15 @@ class StructLMM:
         self._target_level = target_level
         self.verbose = verbose
 
-    def _variants(self, data: DonorData | anndata.AnnData) -> np.ndarray:
+    def _variants(self, data: HiData | anndata.AnnData) -> np.ndarray:
         """Pull the variant matrix out of `data`, aligned with the rows of `y`."""
         G = variant_matrix(data)
 
-        row_index = data.G.obs_names if isinstance(data, DonorData) else data.obs_names
+        row_index = data.G.obs_names if isinstance(data, HiData) else data.obs_names
         # A cell-level phenotype with donor-level variants: broadcast each donor's
         # genotype to its cells, the same expansion `crepeat()` performs in a formula.
-        if isinstance(data, DonorData) and G.shape[0] == data.G.n_obs and self.y.shape[0] != G.shape[0]:
-            donor_ids = data.C.obs[data.donor_id]
+        if isinstance(data, HiData) and G.shape[0] == data.G.n_obs and self.y.shape[0] != G.shape[0]:
+            donor_ids = data.C.obs[data.group_id]
             if isinstance(donor_ids.dtype, pd.CategoricalDtype):
                 donor_ids = donor_ids.astype(donor_ids.cat.categories.dtype)
             G = G[data.G.obs_names.get_indexer(donor_ids), :]
@@ -109,19 +109,19 @@ class StructLMM:
 
     def interaction_test(
         self,
-        data: DonorData | anndata.AnnData,
+        data: HiData | anndata.AnnData,
         exact: bool = False,
     ) -> np.ndarray:
         """Test the genotype x environment interaction for every variant in `data`.
 
-        The variant set is `data.G.X` for a `DonorData` and `data.X` for an `AnnData`;
+        The variant set is `data.G.X` for a `HiData` and `data.X` for an `AnnData`;
         subset the object beforehand to test a region. When the phenotype is cell-level
         and the variants are donor-level, each donor's genotype is broadcast to its
         cells.
 
         Parameters
         ----------
-        data : DonorData or AnnData
+        data : HiData or AnnData
             Source of the variants to test.
         exact : bool, optional
             If True, perform the exact test. If False, perform the approximate test using GPs.

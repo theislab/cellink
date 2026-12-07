@@ -2,14 +2,13 @@ import logging
 import os
 import shutil
 from collections.abc import Iterable
-from pathlib import Path
 
 import anndata as ad
 import pandas as pd
 
 import cellink as cl
-from cellink._core import DonorData
-from cellink.io import read_h5_dd, read_zarr_dd
+from cellink._core import HiData
+from cellink.io import read_h5_hd, read_zarr_hd
 from cellink.resources._datasets_utils import plink_filter_prune, plink_kinship, preprocess_vcf_to_plink, try_liftover
 from cellink.resources._utils import _download_file, _load_config, _run, get_data_home
 
@@ -32,12 +31,13 @@ def _get_1000genomes_base(
     icf_name: str,
     vcz_name: str,
     chromosomes: Iterable[int] = range(1, 23),
+    config_dict: dict | None = None,
 ) -> ad.AnnData | None:
     data_home = get_data_home(data_home)
     DATA = data_home / dataset_name
     DATA.mkdir(exist_ok=True)
 
-    config = _load_config(config_path)
+    config = _load_config(config_path, config_dict)
 
     for file in config["remote_files"]:
         checksum = file.get("checksum") if verify_checksum else None
@@ -90,7 +90,7 @@ def _get_1000genomes_base(
 
 
 def get_1000genomes(
-    config_path: str = "./cellink/resources/config/1000genomes.yaml",
+    config_path: str = "1000genomes",
     data_home: str | None = None,
     verify_checksum: bool = True,
     only_download: bool = False,
@@ -99,6 +99,7 @@ def get_1000genomes(
     max_memory: str | None = None,
     variants_chunk_size: int = 32000,
     samples_chunk_size: int = 2504,
+    config_dict: dict | None = None,
 ) -> ad.AnnData | None:
     """
     Download and preprocess the 1000 Genomes Project genotype data.
@@ -110,8 +111,12 @@ def get_1000genomes(
 
     Parameters
     ----------
-    config_path : str, default="./cellink/resources/config/1000genomes.yaml"
-        Path to the YAML configuration file listing remote genotype files.
+    config_path : str, default="1000genomes"
+        Name of a config shipped with cellink, or path to a YAML configuration file listing
+        remote genotype files.
+    config_dict : dict, optional
+        Configuration as a dictionary with the same structure as the YAML file; takes
+        precedence over ``config_path``.
     data_home : str or None, optional
         Directory where data should be stored. If None, uses the default `cellink` data directory.
     verify_checksum : bool, default=True
@@ -150,6 +155,7 @@ def get_1000genomes(
     return _get_1000genomes_base(
         dataset_name="1000genomes",
         config_path=config_path,
+        config_dict=config_dict,
         data_home=data_home,
         verify_checksum=verify_checksum,
         only_download=only_download,
@@ -165,7 +171,7 @@ def get_1000genomes(
 
 
 def get_1000genomes_grch38(
-    config_path: str = "./cellink/resources/config/1000genomes_grch38.yaml",
+    config_path: str = "1000genomes_grch38",
     data_home: str | None = None,
     verify_checksum: bool = False,
     only_download: bool = False,
@@ -175,6 +181,7 @@ def get_1000genomes_grch38(
     variants_chunk_size: int = 32000,
     samples_chunk_size: int = 3202,
     chromosomes: list[int] | None = None,
+    config_dict: dict | None = None,
 ) -> ad.AnnData | None:
     """
     Download and preprocess the GRcH38 1000 Genomes Project genotype data (https://www.cell.com/cell/pdf/S0092-8674(22)00991-6.pdf).
@@ -186,8 +193,12 @@ def get_1000genomes_grch38(
 
     Parameters
     ----------
-    config_path : str, default="./cellink/resources/config/1000genomes.yaml"
-        Path to the YAML configuration file listing remote genotype files.
+    config_path : str, default="1000genomes_grch38"
+        Name of a config shipped with cellink, or path to a YAML configuration file listing
+        remote genotype files.
+    config_dict : dict, optional
+        Configuration as a dictionary with the same structure as the YAML file; takes
+        precedence over ``config_path``.
     data_home : str or None, optional
         Directory where data should be stored. If None, uses the default `cellink` data directory.
     verify_checksum : bool, default=True
@@ -226,6 +237,7 @@ def get_1000genomes_grch38(
     return _get_1000genomes_base(
         dataset_name="1000genomes_grch38",
         config_path=config_path,
+        config_dict=config_dict,
         data_home=data_home,
         verify_checksum=verify_checksum,
         only_download=only_download,
@@ -243,7 +255,7 @@ def get_1000genomes_grch38(
 
 """
 def get_1000genomes(
-    config_path: str = "./cellink/resources/config/1000genomes.yaml",
+    config_path: str = "1000genomes",
     data_home: str | None = None,
     verify_checksum: bool = True,
     only_download: bool = False,
@@ -317,7 +329,7 @@ def get_1000genomes(
         return gdata
 
 def get_1000genomes_grch38(
-    config_path: str = "./cellink/resources/config/1000genomes_grch38.yaml",
+    config_path: str = "1000genomes_grch38",
     data_home: str | None = None,
     only_download: bool = False,
     verify_checksum: bool = False,
@@ -394,7 +406,7 @@ def get_1000genomes_grch38(
 
 
 def get_onek1k(
-    config_path: str = str(Path(__file__).parent / "config" / "onek1k.yaml"),
+    config_path: str = "onek1k",
     data_home: str | None = None,
     verify_checksum: bool = True,
     only_download: bool = False,
@@ -403,27 +415,32 @@ def get_onek1k(
     max_memory: str | None = None,
     variants_chunk_size: int = 32000,
     samples_chunk_size: int = 981,
-) -> DonorData:
+    config_dict: dict | None = None,
+) -> HiData:
     """
     Download and preprocess the OneK1K genotype and expression dataset.
 
     This function downloads genotype and expression files listed in a YAML configuration,
     optionally verifies checksums, converts VCF files to Zarr format, performs PLINK preprocessing
-    including filtering, pruning, and kinship computation, and loads the dataset into a `DonorData` object.
+    including filtering, pruning, and kinship computation, and loads the dataset into a `HiData` object.
 
     Genotype preprocessing **requires PLINK** and is only performed if preprocessed
     outputs are not already present.
 
     Additionally, it:
-    - Performs liftover to hg19 coordinates for variant positions.
-    - Computes donor principal components (gPCs) from genotype data.
+    - Lifts the GRCh38 variant positions over to hg19 (`pos_hg19`, `id_hg19`).
+    - Computes donor principal components (`obsm["gPCs"]`, columns `gPCs_1` to `gPCs_30`).
     - Aligns expression data from CellxGene to the genotype data.
-    - Encodes donor metadata such as sex and age.
+    - Encodes donor metadata such as sex (1 = male, 0 = female) and age.
 
     Parameters
     ----------
-    config_path : str, default="./cellink/resources/config/onek1k.yaml"
-        Path to the YAML configuration file listing remote genotype and expression files.
+    config_path : str, default="onek1k"
+        Name of a config shipped with cellink, or path to a YAML configuration file listing
+        remote genotype and expression files.
+    config_dict : dict, optional
+        Configuration as a dictionary with the same structure as the YAML file; takes
+        precedence over ``config_path``.
     data_home : str or None, optional
         Directory where data should be stored. If None, uses the default `cellink` data directory.
     verify_checksum : bool, default=True
@@ -448,8 +465,8 @@ def get_onek1k(
 
     Returns
     -------
-    cellink.DonorData
-        A `DonorData` object containing preprocessed genotype (`G`) and expression (`C`) data,
+    cellink.HiData
+        A `HiData` object containing preprocessed genotype (`G`) and expression (`C`) data,
         along with kinship and principal component metadata.
 
     Raises
@@ -468,7 +485,7 @@ def get_onek1k(
     DATA = data_home / "onek1k"
     DATA.mkdir(exist_ok=True)
 
-    config = _load_config(config_path)
+    config = _load_config(config_path, config_dict)
 
     for file in config["remote_files"]:
         checksum = file.get("checksum") if verify_checksum else None
@@ -529,8 +546,9 @@ def get_onek1k(
         gpcs = pd.read_csv(
             DATA / "pcdir" / "OneK1K.noGP.filtered.pruned.eigenvec", sep=r"\s+", index_col=1, header=None
         ).drop(columns=0)
-        gdata.obsm["gPCs"] = gpcs.loc[gdata.obs_names]
-        gdata.obsm["gPCs"].columns = gdata.obsm["gPCs"].columns.astype(str)
+        gpcs = gpcs.loc[gdata.obs_names]
+        gpcs.columns = [f"gPCs_{i}" for i in range(1, gpcs.shape[1] + 1)]
+        gdata.obsm["gPCs"] = gpcs
 
         gdata.uns["kinship"] = pd.read_csv(
             DATA / "kinship" / "OneK1K.noGP.filtered.pruned.rel", delimiter="\t", header=None
@@ -550,36 +568,43 @@ def get_onek1k(
         adata.obs["sex"] = adata.obs["sex"].map({"male": 1, "female": 0}).astype(int)
         adata.obs["age"] = adata.obs["age"].astype("int")
 
-        dd = DonorData(G=gdata, C=adata).copy()
+        hd = HiData(G=gdata, C=adata, group_id="donor_id").copy()
 
-        return dd
+        return hd
 
 
 def get_dummy_onek1k(
-    config_path: str = str(Path(__file__).parent / "config" / "dummy_onek1k.yaml"),
+    config_path: str = "dummy_onek1k",
     data_home: str | None = None,
     verify_checksum: bool = True,
-) -> DonorData:
+    config_dict: dict | None = None,
+) -> HiData:
     """
     Download and load the dummy OneK1K dataset.
 
     This function downloads a pre-processed subset of the OneK1K dataset containing:
-    - Full chromosome 22 genotype data
-    - 0.1% sample of SNPs from chromosomes 1-21
-    - ~100 donors (randomly sampled)
-    - All cell types and expression data preserved
-    - **Gene annotations pre-included** (GAnn.start, GAnn.end, GAnn.chrom)
-    - **Only QTL-relevant genes** (chr 1-22, within ±1Mb of any SNP)
 
-    The dummy dataset is ideal for tutorials, testing, and demonstrations as it is
-    ~100x smaller than the full OneK1K dataset while maintaining the same structure
-    and API. Unlike the full dataset, gene annotations are already included,
-    eliminating the need for pybiomart calls in tutorials.
+    - all chromosome 22 variants and 0.1% of the variants of chromosomes 1-21
+    - 300 donors (randomly sampled from the 981 OneK1K donors)
+    - at most 420 randomly sampled cells per donor, all cell types
+    - **gene annotations pre-included** (GAnn.start, GAnn.end, GAnn.chrom, strand)
+    - **only QTL-relevant genes** (chr 1-22, within ±500 kb of any kept variant)
+
+    The dummy dataset is ideal for tutorials, testing, and demonstrations: it is a
+    0.4 GB file with the same structure and API as the full OneK1K dataset, and it
+    keeps OneK1K's genetic signal (e.g. the SMDT1 and FAM118A cis-eQTLs on
+    chromosome 22). Unlike the full dataset, gene annotations are already included,
+    so tutorials need no BioMart queries. It is built by
+    ``docs/tutorials/generate_dummy_onek1k.py``.
 
     Parameters
     ----------
-    config_path : str, default="./cellink/resources/config/dummy_onek1k.yaml"
-        Path to the YAML configuration file listing the remote dummy dataset file.
+    config_path : str, default="dummy_onek1k"
+        Name of a config shipped with cellink, or path to a YAML configuration file listing
+        the remote dummy dataset file.
+    config_dict : dict, optional
+        Configuration as a dictionary with the same structure as the YAML file; takes
+        precedence over ``config_path``.
     data_home : str or None, optional
         Directory where data should be stored. If None, uses the default `cellink`
         data directory.
@@ -588,36 +613,36 @@ def get_dummy_onek1k(
 
     Returns
     -------
-    cellink.DonorData
-        A `DonorData` object containing preprocessed genotype (`G`) and expression
+    cellink.HiData
+        A `HiData` object containing preprocessed genotype (`G`) and expression
         (`C`) data, along with kinship and principal component metadata. Gene
-        annotations are already included in `dd.C.var`.
+        annotations are already included in `hd.C.var`.
 
     Examples
     --------
     >>> from cellink.resources import get_dummy_onek1k
-    >>> dd = get_dummy_onek1k()
-    >>> print(dd.shape)  # (n_donors, n_snps, n_cells, n_genes)
+    >>> hd = get_dummy_onek1k()
+    >>> print(hd.shape)  # (n_groups, n_snps, n_cells, n_genes)
     >>> # Gene annotations are already included!
-    >>> print(dd.C.var[[GAnn.start, GAnn.end, GAnn.chrom]].head())
+    >>> print(hd.C.var[[GAnn.start, GAnn.end, GAnn.chrom]].head())
 
     Notes
     -----
     The dummy dataset maintains the same structure as the full OneK1K dataset:
-    - dd.G: Genotype data (donors x SNPs)
-    - dd.C: Single-cell expression data (cells x genes)
-    - dd.G.obsm["gPCs"]: Genotype principal components
-    - dd.G.uns["kinship"]: Kinship matrix
-    - dd.C.var[GAnn.start/end/chrom]: Gene annotations (pre-included!)
+    - hd.G: Genotype data (donors x SNPs)
+    - hd.C: Single-cell expression data (cells x genes)
+    - hd.G.obsm["gPCs"]: Genotype principal components
+    - hd.G.uns["kinship"]: Kinship matrix
+    - hd.C.var[GAnn.start/end/chrom]: Gene annotations (pre-included!)
 
-    The dataset is provided as a single file (.dd.h5 or .dd.zarr) that can be
+    The dataset is provided as a single file (HDF5 or Zarr) that can be
     quickly downloaded and loaded without additional preprocessing.
 
     Key differences from full dataset:
-    - Gene annotations are pre-included (no pybiomart needed)
-    - Only genes on chromosomes 1-22 are included
-    - Only genes within ±1Mb of any SNP (QTL-relevant)
-    - Reduces gene count from ~20k to ~5-10k for faster processing
+
+    - Gene annotations are pre-included (no BioMart queries needed)
+    - Only genes on chromosomes 1-22 within ±500 kb of a kept variant are included
+    - ``hd.G.uns["kinship"]`` covers the kept donors only
 
     See Also
     --------
@@ -627,7 +652,7 @@ def get_dummy_onek1k(
     DATA = data_home / "dummy_onek1k"
     DATA.mkdir(exist_ok=True)
 
-    config = _load_config(config_path)
+    config = _load_config(config_path, config_dict)
 
     file_info = config["remote_files"][0]
     filename = file_info["filename"]
@@ -636,16 +661,16 @@ def get_dummy_onek1k(
     file_path = DATA / filename
     _download_file(file_info["url"], file_path, checksum)
 
-    if filename.endswith(".dd.h5"):
-        dd = read_h5_dd(str(file_path))
-    elif filename.endswith(".dd.zarr"):
-        dd = read_zarr_dd(str(file_path))
+    if filename.endswith(".h5"):
+        hd = read_h5_hd(str(file_path))
+    elif filename.endswith(".zarr"):
+        hd = read_zarr_hd(str(file_path))
     else:
         raise ValueError(f"Unsupported file format: {filename}")
 
-    logging.info(f"Loaded dummy OneK1K dataset: {dd.shape}")
+    logging.info(f"Loaded dummy OneK1K dataset: {hd.shape}")
 
-    return dd
+    return hd
 
 
 if __name__ == "__main__":

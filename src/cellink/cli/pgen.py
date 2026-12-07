@@ -42,8 +42,33 @@ def main() -> int:
     parser.add_argument("--chunk-samples", type=int, default=4096)
     parser.add_argument("--chunk-variants", type=int, default=2048)
     parser.add_argument("--memory-limit", type=float, default=10.0)
-    parser.add_argument("--compressor", choices=["zstd", "lz4", "zlib"], default="zstd")
-    parser.add_argument("--compression-level", type=int, default=7, choices=range(1, 10))
+    parser.add_argument(
+        "--compressor",
+        choices=["auto", "zstd", "lz4", "lz4hc", "zlib"],
+        default="auto",
+        help="Blosc compressor (default: lz4hc for 2bit, zstd for int8 and dosage)",
+    )
+    parser.add_argument(
+        "--compression-level", type=int, default=None, choices=range(1, 10), help="Default: 5 for 2bit, 7 otherwise"
+    )
+    parser.add_argument(
+        "--genotype-encoding",
+        choices=["2bit", "int8", "dosage"],
+        default="2bit",
+        help="Dense genotype storage: 2bit (default) or int8 hard calls, or float32 imputed dosages",
+    )
+    parser.add_argument(
+        "--hard-call-threshold",
+        type=float,
+        default=None,
+        help="Call genotypes from dosages as PLINK 2's --hard-call-threshold (2bit/int8; default: PLINK's hard calls)",
+    )
+    parser.add_argument(
+        "--multiallelic",
+        choices=["split", "drop", "error"],
+        default="split",
+        help="Records with several ALT alleles: one biallelic record per ALT allele (default), dropped, or an error",
+    )
     parser.add_argument("--sparse", action="store_true")
     parser.add_argument(
         "--sparse-format",
@@ -68,6 +93,9 @@ def main() -> int:
         compression_level=args.compression_level,
         sparse=args.sparse,
         sparse_format=args.sparse_format,
+        genotype_encoding=args.genotype_encoding,
+        hard_call_threshold=args.hard_call_threshold,
+        multiallelic=args.multiallelic,
     )
 
     return 0
