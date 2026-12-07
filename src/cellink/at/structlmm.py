@@ -126,13 +126,15 @@ class StructLMM:
         exact : bool, optional
             If True, perform the exact test. If False, perform the approximate test using GPs.
         """
+        # Validate and align the variants first, so bad input is rejected even
+        # without the optional limix-core backend.
+        G = self._variants(data)
+
         try:
             from limix_core.covar import FreeFormCov
             from limix_core.gp import GP2KronSumLR
         except ImportError as e:
             raise ImportError("StructLMM requires `limix-core`. Install it with:\n\n    pip install limix-core") from e
-
-        G = self._variants(data)
 
         if exact or G.shape[1] == 1:
             if not exact:
