@@ -1,22 +1,24 @@
 import importlib
 from typing import Any
 
+from cellink._extras import install_hint, missing_dependency_message
+
 from ._gsmap import format_gsmap_sumstats, load_gsmap_results
 from ._jaxqtl import read_jaxqtl_results, run_jaxqtl
 from ._joint_nmf import JointNMFWrapper
 from ._ld import calculate_ld
 from ._ldsc import (
     compute_ld_scores_with_annotations_from_bimfile,
-    compute_ld_scores_with_annotations_from_donor_data,
+    compute_ld_scores_with_annotations_from_hidata,
     configure_ldsc_runner,
     estimate_celltype_specific_heritability,
     estimate_genetic_correlation,
     estimate_heritability,
     estimate_ld_scores_from_bimfile,
-    estimate_ld_scores_from_donor_data,
+    estimate_ld_scores_from_hidata,
     filter_sumstats_by_merge_alleles,
     make_annot_from_bimfile,
-    make_annot_from_donor_data,
+    make_annot_from_hidata,
     munge_sumstats,
 )
 from ._ldsc2magma import (
@@ -29,17 +31,7 @@ from ._ldsc2magma import (
     scores_to_covar,
     scores_to_gmt,
 )
-from ._livi import (
-    LIVIRunner,
-    configure_livi_runner,
-    get_livi_runner,
-    infer_livi,
-    load_livi_results,
-    run_livi_association_testing,
-    save_livi_results,
-    train_livi,
-)
-from ._magma import run_magma_pipeline
+from ._magma import download_magma_references, run_magma_pipeline
 from ._pc import calculate_pcs
 from ._saigeqtl import (
     configure_saigeqtl_runner,
@@ -65,6 +57,7 @@ from ._sclinker_utils import (
     genescores_to_100kb_bedgraph,
     genescores_to_abc_road_bedgraph,
     genescores_to_annotations,
+    get_gene_annotation,
     load_abc_links,
     load_gene_annotation,
     load_roadmap_links,
@@ -75,6 +68,7 @@ from ._scprs import (
     get_disease_relevant_cells,
     get_plink_commands_per_cell,
     prepare_scprs_data,
+    run_scprs,
     run_scprs_pipeline,
     write_slurm_array_job,
 )
@@ -105,6 +99,7 @@ __all__ = [
     "load_gsmap_results",
     "format_gsmap_sumstats",
     "run_magma_pipeline",
+    "download_magma_references",
     "configure_saigeqtl_runner",
     "get_saigeqtl_runner",
     "read_saigeqtl_results",
@@ -112,15 +107,15 @@ __all__ = [
     "run_saigeqtl",
     ###
     "compute_ld_scores_with_annotations_from_bimfile",
-    "compute_ld_scores_with_annotations_from_donor_data",
+    "compute_ld_scores_with_annotations_from_hidata",
     "configure_ldsc_runner",
     "estimate_celltype_specific_heritability",
     "estimate_genetic_correlation",
     "estimate_heritability",
     "estimate_ld_scores_from_bimfile",
-    "estimate_ld_scores_from_donor_data",
+    "estimate_ld_scores_from_hidata",
     "make_annot_from_bimfile",
-    "make_annot_from_donor_data",
+    "make_annot_from_hidata",
     "munge_sumstats",
     "filter_sumstats_by_merge_alleles",
     ###
@@ -150,6 +145,7 @@ __all__ = [
     "genescores_to_abc_road_bedgraph",
     "genescores_to_100kb_bedgraph",
     "genescores_to_annotations",
+    "get_gene_annotation",
     "load_abc_links",
     "load_gene_annotation",
     "load_roadmap_links",
@@ -163,22 +159,8 @@ __all__ = [
     "get_plink_commands_per_cell",
     "write_slurm_array_job",
     "get_disease_relevant_cells",
+    "run_scprs",
     "run_scprs_pipeline",
-    ###
-    "LIVIRunner",
-    "configure_livi_runner",
-    "get_livi_runner",
-    "train_livi",
-    "infer_livi",
-    "run_livi_association_testing",
-    "save_livi_results",
-    "load_livi_results",
-    "train_livi_annbatch",
-    "build_annbatch_collection",
-    "read_g_from_dd_store",
-    "CisGenotype",
-    "LIVICisBatchAdapter",
-    "AnnbatchLIVIDataModule",
     ###
     "ScoobyRunner",
     "configure_scooby_runner",
@@ -199,15 +181,6 @@ __all__ = [
     "load_scooby_wrapper_and_embedder",
     "resolve_snp_and_exon_bins",
 ]
-
-_LIVI_ANNBATCH_NAMES = {
-    "train_livi_annbatch",
-    "build_annbatch_collection",
-    "read_g_from_dd_store",
-    "CisGenotype",
-    "LIVICisBatchAdapter",
-    "AnnbatchLIVIDataModule",
-}
 
 _SEISMIC_TORCH_NAMES = {
     "run_seismic_torch",
@@ -245,7 +218,7 @@ def __getattr__(name: str) -> Any:
         except ImportError as e:
             raise ImportError(
                 "Cannot import `run_mixmil`: this feature requires `torch` and `mixmil`. "
-                "Install with:\n\n    pip install cellink[mixmil]"
+                "Install with:\n\n    pip install 'cellink-tools[mixmil]'"
             ) from e
     if name in _SEISMIC_TORCH_NAMES:
         try:
@@ -254,16 +227,7 @@ def __getattr__(name: str) -> Any:
         except ImportError as e:
             raise ImportError(
                 f"Cannot import `{name}`: this feature requires `torch`. "
-                "Install with:\n\n    pip install cellink[seismic_torch]"
-            ) from e
-    if name in _LIVI_ANNBATCH_NAMES:
-        try:
-            module = importlib.import_module(f"{__name__}._livi_annbatch")
-            return getattr(module, name)
-        except ImportError as e:
-            raise ImportError(
-                f"Cannot import `{name}`: this feature requires `torch`, `pytorch_lightning`, "
-                "and `annbatch`. Install with:\n\n    pip install cellink torch pytorch_lightning annbatch"
+                "Install with:\n\n    pip install 'cellink-tools[seismic_torch]'"
             ) from e
     if name in _SEISMIC_TORCH_NAMES:
         try:
@@ -272,7 +236,7 @@ def __getattr__(name: str) -> Any:
         except ImportError as e:
             raise ImportError(
                 f"Cannot import `{name}`: this feature requires `torch`. "
-                "Install with:\n\n    pip install cellink[seismic_torch]"
+                "Install with:\n\n    pip install 'cellink-tools[seismic_torch]'"
             ) from e
     if name in _SCOOBY_NAMES:
         try:
@@ -280,12 +244,10 @@ def __getattr__(name: str) -> Any:
             return getattr(module, name)
         except ImportError as e:
             raise ImportError(
-                f"Cannot import `{name}`: this feature requires `torch`, `accelerate`, `enformer-pytorch`, "
-                "`borzoi-pytorch`, and `scooby`. Install with:\n\n"
-                "    pip install cellink torch accelerate enformer-pytorch borzoi-pytorch\n"
-                "    pip install git+https://github.com/gagneurlab/scooby.git\n\n"
-                "`score_variant_effects_scooby` additionally requires the separate `embpy` package "
-                "(variant-effect scoring is not part of scooby itself). Install with `pip install cellink[embpy]`."
+                f"Cannot import `{name}`: "
+                + missing_dependency_message("scooby", "scooby", "this feature (with torch and the Borzoi models)")
+                + "\n\n`score_variant_effects_scooby` additionally requires the separate `embpy` package. "
+                f"Install it with: {install_hint('embpy')}"
             ) from e
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 

@@ -1,3 +1,4 @@
+import contextlib
 import logging
 from pathlib import Path
 from typing import Literal
@@ -7,6 +8,8 @@ import pandas as pd
 import scanpy as sc
 from anndata import AnnData
 
+from cellink.tl.external._preprocessing import _log_normalized_copy
+
 logger = logging.getLogger(__name__)
 
 try:
@@ -15,6 +18,33 @@ try:
     SCDRS_AVAILABLE = True
 except ImportError:
     SCDRS_AVAILABLE = False
+
+
+@contextlib.contextmanager
+def _scdrs_compat():
+    """Run scDRS's group analysis on NumPy>=2 and SciPy>=1.18.
+
+    While the analysis runs, ``np.float_`` is aliased to ``np.float64`` (if missing) and
+    ``scipy.stats.rankdata(..., method="ordinal")`` returns integers; both are undone afterwards.
+    """
+    import scipy.stats
+
+    add_float_alias = not hasattr(np, "float_")
+    rankdata = scipy.stats.rankdata
+
+    def _rankdata(*args, **kwargs):
+        ranks = rankdata(*args, **kwargs)
+        return ranks.astype(np.int64) if kwargs.get("method") == "ordinal" else ranks
+
+    if add_float_alias:
+        np.float_ = np.float64
+    scipy.stats.rankdata = _rankdata
+    try:
+        yield
+    finally:
+        scipy.stats.rankdata = rankdata
+        if add_float_alias:
+            del np.float_
 
 
 def run_scdrs(
@@ -52,6 +82,17 @@ def run_scdrs(
     scDRS associates individual cells in single-cell RNA-seq data with disease GWAS,
     computing cell-level disease scores and performing downstream analyses.
 
+    ``adata`` is not filtered or normalized; the only change is that the scores
+    are added to ``adata.obs`` as ``{trait}_norm_score`` and ``{trait}_pval``.
+    scDRS runs on a copy of ``adata.X``, ``obs``, ``var`` and ``obsm["X_pca"]``
+    without layers or ``raw``, restricted to the cells and genes that pass
+    ``min_genes`` and ``min_cells``; removed cells get NaN scores.
+    If the values of ``adata.X`` are integer counts, they are size-factor
+    normalized and log1p-transformed; otherwise ``adata.X`` is used as
+    log-normalized expression. ``adata.uns["log1p"]`` is not used for this
+    decision, which is logged as a warning.
+    If ``adata.obsm`` does not contain ``"X_pca"``, PCA is computed.
+
     Parameters
     ----------
     adata : AnnData
@@ -86,11 +127,11 @@ def run_scdrs(
     encode_age : bool, default=True
         Whether to include age as a covariate.
     additional_covariates : list of str, optional
-        Additional covariates from dd.C.obs to include.
+        Additional covariates from hd.C.obs to include.
     group_analysis : list of str, optional
-        List of cell group annotations in dd.C.obs for group-level analysis.
+        List of cell group annotations in hd.C.obs for group-level analysis.
     corr_analysis : list of str, optional
-        List of cell-level continuous variables in dd.C.obs for correlation analysis.
+        List of cell-level continuous variables in hd.C.obs for correlation analysis.
     gene_analysis : bool, default=False
         Whether to perform gene-level correlation analysis.
     knn_n_neighbors : int, default=15
@@ -110,7 +151,7 @@ def run_scdrs(
     save_results : bool, default=True
         Whether to save results to files.
     return_adata : bool, default=False
-        Whether to return the AnnData object with scDRS scores added.
+        Whether to return the filtered, log-normalized AnnData that scDRS ran on, with scores in .obs.
 
     Returns
     -------
@@ -118,7 +159,7 @@ def run_scdrs(
         Depending on the analysis performed:
         - If only score computation: DataFrame with scDRS scores
         - If downstream analyses: tuple of DataFrames (scores, group_stats, cell_corr, gene_corr)
-        - If return_adata=True: AnnData object with scores in .obs
+        - If return_adata=True: the filtered, log-normalized AnnData that scDRS ran on, with scores in .obs
 
     Raises
     ------
@@ -131,14 +172,14 @@ def run_scdrs(
     --------
     >>> # Basic scDRS analysis
     >>> results = run_scdrs(
-    ...     dd,
+    ...     hd,
     ...     gs_file="traits.gs",
     ...     group_analysis=["cell_type"],
     ... )
 
     >>> # With custom gene sets
     >>> gene_sets = {"MyDisease": (["GENE1", "GENE2", "GENE3"], [1.5, 2.0, 1.8])}
-    >>> results = run_scdrs(dd, gene_sets=gene_sets)
+    >>> results = run_scdrs(hd, gene_sets=gene_sets)
     """
     if not SCDRS_AVAILABLE:
         raise ImportError("scdrs is required for run_scdrs. Install it with: pip install scdrs")
@@ -149,42 +190,28 @@ def run_scdrs(
     if prefix is None:
         prefix = "scdrs"
 
-    logger.info("Filtering cells and genes")
-    sc.pp.filter_cells(adata, min_genes=min_genes)
-    sc.pp.filter_genes(adata, min_cells=min_cells)
+    input_adata = adata
+    adata, cell_mask = _log_normalized_copy(input_adata, "scDRS", min_genes, min_cells, obsm_keys=("X_pca",))
 
-    if "log1p" not in adata.uns_keys():
-        adata.layers["counts"] = adata.X
-        logger.info("Normalizing and log-transforming data")
-        sc.pp.normalize_total(adata, target_sum=1e4)
-        sc.pp.log1p(adata)
-    else:
-        if "counts" not in adata.layers:
-            raise ValueError(
-                "adata appears already normalized (log1p in uns) but adata.layers['counts'] does not exist. "
-                "Please pass raw counts, or set adata.layers['counts'] before normalizing."
-            )
-
-    if "X_pca" not in adata.obsm_keys():
+    if "X_pca" not in adata.obsm:
         logger.info(f"Computing PCA with {n_pcs} components")
-        pca_view = adata.copy()
-        sc.pp.highly_variable_genes(pca_view, n_top_genes=2000)
-        pca_view = pca_view[:, pca_view.var.highly_variable].copy()
+        sc.pp.highly_variable_genes(adata, n_top_genes=2000)
+        pca_view = adata[:, adata.var.highly_variable].copy()
         sc.pp.scale(pca_view, max_value=10)
         sc.tl.pca(pca_view, n_comps=n_pcs)
         adata.obsm["X_pca"] = pca_view.obsm["X_pca"]
         del pca_view
 
-    adata.X = adata.layers["counts"]
-
     covariate_list = []
 
     if encode_sex and "sex" in adata.obs.columns:
-        sex_raw = adata.obs.loc[adata.obs_names, "sex"]
-        sex_codes = sex_raw.astype("category").cat.codes.astype(float)
-        sex_codes[sex_raw.isna()] = np.nan
-        if sex_codes.dropna().nunique() > 1:
-            covariate_list.append(pd.DataFrame(sex_codes, columns=["sex"], index=adata.obs_names))
+        sex_raw = adata.obs.loc[adata.obs_names, "sex"].astype("string").str.strip().str.lower()
+        sex_raw = sex_raw.mask(sex_raw.isin(["unknown", "na", "nan", "none", ""]))
+        levels = sorted(sex_raw.dropna().unique())
+        # One indicator per level after the first; ordinal codes would put "unknown" beyond "male".
+        for level in levels[1:]:
+            indicator = (sex_raw == level).astype(float).mask(sex_raw.isna())
+            covariate_list.append(pd.DataFrame({f"sex_{level}": indicator.to_numpy()}, index=adata.obs_names))
 
     if encode_age and "age" in adata.obs.columns:
         age_values = adata.obs.loc[adata.obs_names, "age"].values.astype(float)
@@ -252,8 +279,11 @@ def run_scdrs(
 
         dict_df_score[trait] = df_score
 
-        adata.obs[f"{trait}_norm_score"] = df_score["norm_score"]
-        adata.obs[f"{trait}_pval"] = df_score["pval"]
+        for key in ("norm_score", "pval"):
+            adata.obs[f"{trait}_{key}"] = df_score[key]
+            column = np.full(input_adata.n_obs, np.nan)
+            column[cell_mask] = df_score[key].to_numpy()
+            input_adata.obs[f"{trait}_{key}"] = column
 
         if save_results:
             df_score.to_csv(f"{prefix}.{trait}.full_score.gz", sep="\t", compression="gzip")
@@ -273,11 +303,12 @@ def run_scdrs(
 
             if group_analysis:
                 logger.info(f"Performing group analysis for {trait}")
-                group_results = scdrs.method.downstream_group_analysis(
-                    adata=adata,
-                    df_full_score=dict_df_score[trait],
-                    group_cols=group_analysis,
-                )
+                with _scdrs_compat():
+                    group_results = scdrs.method.downstream_group_analysis(
+                        adata=adata,
+                        df_full_score=dict_df_score[trait],
+                        group_cols=group_analysis,
+                    )
 
                 for group_col in group_analysis:
                     df_group = group_results[group_col]

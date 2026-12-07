@@ -8,108 +8,300 @@ and this project adheres to [Semantic Versioning][].
 [keep a changelog]: https://keepachangelog.com/en/1.0.0/
 [semantic versioning]: https://semver.org/spec/v2.0.0.html
 
-## [Unreleased]
+## [0.3.0]
+
+Imputed dosages are kept, or called with a PLINK-style hard-call threshold. Records with several ALT alleles are split
+into one biallelic record per ALT allele. The documentation page "Genotypes: hard calls, dosages and multi-allelic
+variants" describes both.
 
 ### Added
 
-- Fixed `SCLINKER_ENHANCER_LINKS_GENOME_BUILD`: the Broad sc-linker Roadmap/ABC
-  enhancer-gene links are GRCh37, not GRCh38. Declaring GRCh38 refused correct
-  GRCh37 setups and, worse, let a GRCh38 panel pass the build check while
-  intersecting hg19 enhancers against hg38 SNPs. Verified from the files: ABC
-  `TargetGeneTSS` matches hg19 exactly for BACH2/CTLA4/FOXP3, and the Roadmap
-  file's largest chr1 coordinate (249,240,000) exceeds GRCh38 chr1's length.
-- `resources.get_eqtl_catalog_credible_sets` and `resources.get_eqtl_catalog_lbf`,
-  exposing the eQTL Catalogue's SuSiE fine-mapping output (per-variant PIPs, and the
-  per-variant log Bayes factors that `tl.coloc_susie` needs for the QTL side -- there
-  was previously no way to obtain these through cellink)
-- `region=` on `resources.get_eqtl_catalog_dataset_associations`, performing a remote
-  tabix range query instead of downloading a whole dataset (a single dataset's
-  summary statistics are ~1.4 GB)
-- Basic tool, preprocessing and plotting functions
-- LIVI donor-level representation learning, sc-linker gene programs, scPRS, gsMap and
-  MAGMA wrappers under `cellink.tl.external`, now documented in the API reference
-- Tests for `cellink.io.stream_pgen_to_zarr`/`read_pgen_zarr` and the `cellink-pgen` CLI
-- Tests for previously untested pure functions (`utils.column_normalize`, `utils.gaussianize`,
-  `tl.external.scores_to_gmt`/`scores_to_covar`, `tl.external.compute_escore`, `JointNMFWrapper`)
-- New "DonorData basics" tutorial: building a `DonorData` from your own genotype/expression
-  data (including loading genotypes via `read_sgkit_zarr`/`stream_pgen_to_zarr`), how donor
-  syncing works, selecting subsets, aggregating, and saving/loading. No analysis, just the
-  data structure itself
-- `tl.external.build_known_cis_eqtls_from_tensorqtl`: build a known-cis-eQTL annotation
-  (variant x gene, binary) from a completed TensorQTL nominal cis-scan, for use as a
-  fine-mapping prior
-
-### Fixed
-
-- Both eQTL Catalogue accessors were non-functional: `resources.get_eqtl_catalog_datasets`
-  and `resources.get_eqtl_catalog_dataset_associations` targeted the retired REST API at
-  `https://www.ebi.ac.uk/eqtl/api/v3`, which returns HTTP 410 for every endpoint and
-  version. Both are rewritten against the current FTP/tabix distribution
-  (https://www.ebi.ac.uk/eqtl/Data_access/). `max_pages` is still accepted but ignored
-  with a warning, since the dataset index is no longer paginated
-- `DonorData.copy()` built a genuinely new object but always copied `_G`/`_C`
-  regardless of whether they were views, unlike its previous behavior; reverted to
-  only copying `_G`/`_C` when they're actually views (mutating `self` and returning
-  it, as before)
-- `io.read_zarr_dd` eagerly materialized `G`/`C` on load, unlike `io.read_pgen_zarr`
-  (which already kept a dense `X` Dask-backed); it now uses the same lazy read path,
-  so selecting a subset (e.g. one cell type of `C`) never touches the rest of the data
-- `DonorData.write_zarr_dd` picked its own chunk shape for a dense `X` without regard
-  to any chunking the input already had (confirmed: it disregarded a Dask array's own
-  `.chunks` entirely), which for a genome-scale `X` could pick a shape badly misaligned
-  with the data's on-disk layout and make the write far slower than necessary; `X` is
-  now written separately with sane chunking (a Dask array's own chunks, or capped at
-  4096 per axis for a plain array), overridable via `write_zarr_dd`'s new `x_chunks`
-  argument; the same fix now also applies to any dense `layers` entry (previously only
-  `X` was chunked sanely, so a dense layer the same shape as `X` (e.g. raw counts kept
-  alongside a normalized `X`) still got the pathological chunking)
-- `io.read_zarr_dd`'s lazy read only kept `X` Dask-backed, not a dense `layers` entry,
-  so a dense layer was still eagerly materialized in full on load (and could exhaust
-  memory for a genome-scale one); `layers` is now read lazily the same way `X` is
-- `io._pgen._read_pvar` only mapped a `.pvar`'s columns to cellink's canonical
-  `chrom`/`pos`/`snp_id`/`a0`/`a1` names when a `#CHROM` header line was present;
-  a headerless `.pvar` now gets the same canonical mapping, assuming the standard
-  PLINK2 column order, instead of being left with unnamed columns
-- `io.from_sgkit_dataset` didn't cast `chrom`/`a0`/`a1` to `str`, unlike the pgen
-  reader, which could leave a numeric `chrom` dtype that breaks a downstream string
-  membership check (e.g. in tensorQTL)
-- `pp.log_transform` and `pp.normalize` no longer mutate the input `AnnData` when
-  called with `inplace=False`
-- `Skat` and `StructLMM` were unusable (missing `limix-core` imports); both now work,
-  with the import done lazily and a clear error if `limix-core`/`limix-lmm` is missing
-- `at.utils.davies_pvalue` no longer references an undefined `chiscore` import;
-  `chiscore` is now imported lazily with an actionable install message
-- `cellink.tl.external`'s `__all__` listed several names that were never imported
-  (leftover from renames), which broke `from cellink.tl.external import *`
-- `io.stream_pgen_to_zarr` never returned anything, contradicting its docstring; it now
-  optionally returns the written `AnnData` via a new `return_adata` argument (default
-  `False`, since this is normally a one-off conversion step)
-- `tl.external.JointNMFWrapper` crashed on newer scipy versions (sparse matrix + scalar)
-- Fixed a broken tutorial link and stale template placeholders in the README and
-  contributing guide
-- A stray unanchored `data` entry in `.gitignore` silently hid any new file added
-  under `tests/data/` or `docs/tutorials/data/`; scoped it to the latter only
-- `io.to_plink` crashed (`TypeError: NDFrame.to_csv() got an unexpected keyword
-  argument 'line_terminator'`) with `pandas-plink` 2.2.9 on a modern pandas, which
-  renamed/removed that `to_csv` kwarg; bumped the minimum `pandas-plink` version to
-  2.3.0, which uses the current `lineterminator` kwarg internally
-
-### Known limitations
-
-- Reading a sparse (`csr`/`csc`) `X` or layer back from a Zarr v3 store is slow:
-  confirmed via two independent hand-built-matrix tests that plain
-  `anndata.io.read_elem` alone (no cellink code involved) takes ~19s for a
-  5M-nnz array that writes in ~0.2s, and `DonorData.write_zarr_dd`/`read_zarr_dd`
-  add only ~9% on top of that baseline, so this is inherent to AnnData's
-  sparse Zarr v3 read path in this environment, not a `DonorData`-specific
-  issue. Not yet root-caused further, and not currently fixed, since no real
-  data in this codebase's own pipelines uses a sparse Zarr layer today (dense
-  `X`/layers only; the sparse `rare`-stratum genotype is read from PGEN
-  directly, never persisted to Zarr). Revisit if/when a real sparse Zarr
-  layer is added.
+- `io.stream_pgen_to_zarr(..., genotype_encoding="dosage")` stores the imputed ALT dosages of a PGEN as float32, with
+  `nan` for missing calls, for association tests on dosages.
+- `hard_call_threshold` in `io.stream_pgen_to_zarr`, `io.write_zarr_hd`, `io.from_sgkit_dataset`
+  and `io.read_sgkit_zarr` calls genotypes from dosages as PLINK 2's `--hard-call-threshold` does: a
+  dosage within the threshold of 0, 1 or 2 becomes that genotype, one further away a missing call. PLINK 2's default
+  is 0.1; 0.5 calls every dosage.
+- `io.from_sgkit_dataset(..., X_field="GP", hard_call=False)` (and `io.read_sgkit_zarr`) returns the expected ALT
+  dosage from the genotype probabilities. Before, `hard_call` was ignored.
+- `hard_call_threshold` in `io.to_plink` (default 0.1, PLINK 2's default) and in `io.to_pgen` with `dosages=False`.
+- `pp.multiallelic_sites` marks variants at multi-allelic sites split into biallelic records (several records at
+  one position).
+- `multiallelic` in `io.from_sgkit_dataset`, `io.read_sgkit_zarr` and `io.stream_pgen_to_zarr`, and `--multiallelic`
+  in `cellink-pgen`: records with several ALT alleles are split into one biallelic record per ALT allele
+  (`"split"`, the default), dropped with a warning (`"drop"`) or rejected (`"error"`).
 
 ### Changed
 
-- Expanded tutorial index and API reference to include the LIVI, sc-linker, MAGMA and
-  cell-level LDSC tutorials/functions that existed but weren't documented
-- Removed the stale cookiecutter `example.ipynb` placeholder notebook
+- The 2-bit and int8 stores of `io.stream_pgen_to_zarr` keep PLINK's hard calls as written in the PGEN; calls without
+  a hard call stay missing. Before, the 2-bit store filled them with the imputed dosage rounded to the nearest
+  integer, without a threshold. `hard_call_threshold=0.5` calls every dosage as before.
+- `io.write_zarr_hd` (and `io.write_hd`) writes a `G.X` that holds imputed dosages unencoded, keeping them, with a
+  warning, instead of rounding them into the 2-bit store. Pass `hard_call_threshold` to store genotypes called from
+  them as 2-bit calls.
+- `io.to_plink`, and `io.to_pgen` with `dosages=False`, call dosages with `hard_call_threshold` (default 0.1): a dosage
+  further than 0.1 from 0, 1 and 2 is written as missing. Before, every dosage was rounded to the nearest genotype;
+  `hard_call_threshold=0.5` does that. Tools that export genotypes this way (`tl.external.run_tensorqtl` without
+  `use_python_api`, `run_jaxqtl`, `run_saigeqtl`, `calculate_ld`, `calculate_pcs` and the LDSC steps from HiData) take
+  it through `plink_export_kwargs`.
+- `io.from_sgkit_dataset` and `io.read_sgkit_zarr` split records with more than one ALT allele into one biallelic
+  record per ALT allele, counting that allele from `GT`, its own `DS` value or `GP`. Before, `X` counted all their
+  ALT alleles together.
+- `io.stream_pgen_to_zarr` splits PGEN records with more than one ALT allele the same way, reading each ALT allele
+  with pgenlib. Before, they were read without their allele counts, so `X` counted all their ALT alleles together.
+- `validate` fails on variants with several ALT alleles in `a1` and warns about multi-allelic sites split into
+  biallelic records.
+
+### Fixed
+
+- `io.read_sgkit_zarr` and `io.from_sgkit_dataset` read `X_field="GP"` from the VCF `GP` field as vcf2zarr writes it
+  (`call_GP`), and `X_field="DS"` from the dosages of an sgkit BGEN dataset (`call_dosage`). Before, both failed.
+- With `X_field="GP"`, a call without genotype probabilities is `nan`. Before, the most likely genotype made it 0.
+- An `X_field` whose data the dataset does not hold raises a `ValueError` naming it. Before, a warning was followed
+  by an unrelated AnnData error.
+
+### Deprecated
+
+- `keep_multiallelic` in `io.from_sgkit_dataset`, `io.read_sgkit_zarr` and `io.read_plink` has no effect, with a
+  `FutureWarning`: split records hold their own ALT allele in `a1`.
+
+### Removed
+
+- `io.read_bgen` raises a `NotImplementedError` pointing to PLINK 2. It read BGEN files with sgkit, whose BGEN reader
+  is released for zarr 2 only, so it failed with the zarr 3 that cellink needs. Convert BGEN files to PGEN with
+  `plink2 --bgen file.bgen ref-first --sample file.sample --make-pgen` and read them with `io.stream_pgen_to_zarr`.
+
+## [0.2.0]
+
+cellink works on `HiData` from the [HiData](https://github.com/theislab/hidata) package, which continues DonorData
+under a new name. Names and the file format change; every analysis gives the same results.
+
+### Changed
+
+- Requires hidata 0.1.0 or newer instead of donordata. `cellink.DonorData` and `cellink.DonorDataSchemaError` are
+  `cellink.HiData` and `cellink.HiDataSchemaError`.
+- The donor level `dd.D` is the group level `hd.G`, which holds the genotypes with one row per donor, and the other
+  names change as listed in the [HiData changelog](https://hidata.readthedocs.io/en/latest/changelog.html), for
+  example `sel(G_obs=..., G_var=...)`, `n_groups` and the level names `"group"`, `"subgroup"` and `"cell"`. Columns such
+  as `donor_id` keep their names, so `HiData(G=..., C=..., group_id="donor_id")` builds what
+  `DonorData(D=..., C=...)` built.
+- The argument `dd` is `hd` in `validate`, `pl.expression_by_genotype`, `tl.external.run_tensorqtl`,
+  `tl.external.run_dense_trans_scan`, `tl.external.run_jaxqtl`, `tl.external.run_saigeqtl`,
+  `tl.external.make_group_file`, `tl.external.run_mixmil`, `tl.external.calculate_pcs`, `tl.external.calculate_ld`,
+  `tl.external.estimate_ld_scores_from_hidata`, `tl.external.make_annot_from_hidata`,
+  `tl.external.compute_ld_scores_with_annotations_from_hidata` and `tl.external.run_magma_pipeline`, and
+  `ld_source="dd_genotypes"` of `tl.external.run_magma_pipeline` is `ld_source="hd_genotypes"`.
+- `io.read_dd`, `io.read_h5_dd`, `io.read_zarr_dd`, `io.write_dd`, `io.write_h5_dd` and `io.write_zarr_dd` are
+  `io.read_hd`, `io.read_h5_hd`, `io.read_zarr_hd`, `io.write_hd`, `io.write_h5_hd` and `io.write_zarr_hd`. They write
+  the HiData format, with the genotypes of a 2-bit store in `G/X`; `x_chunks` takes the key `"G"` and `io.write_hd`
+  appends `.hd.h5` or `.hd.zarr`.
+- `tl.external.estimate_ld_scores_from_donor_data`, `tl.external.make_annot_from_donor_data` and
+  `tl.external.compute_ld_scores_with_annotations_from_donor_data` are `tl.external.estimate_ld_scores_from_hidata`,
+  `tl.external.make_annot_from_hidata` and `tl.external.compute_ld_scores_with_annotations_from_hidata`.
+- `pp.donor_level_obs_filter` and `pp.donor_level_var_filter` are `pp.group_level_obs_filter` and
+  `pp.group_level_var_filter`, with `group_level_key` and `group_level_values`.
+- `cellink.ml` and the `ml` extra are removed. `MILDataset`, `mil_collate_fn`, `get_array` and `ml.DonorMILModel`, now
+  `GroupMILModel`, are in `hidata.ml` (`pip install "hidata[ml]"`), see the
+  [HiData tutorial](https://hidata.readthedocs.io/en/latest/tutorials/mil_model.html). `MILDataset` takes and yields
+  `group_*` fields, for example `split_groups` and `group_labels_key`, and `GroupMILModel` takes `n_input_group`
+  instead of `n_input_donor`. The tutorial on dataloaders is replaced by the HiData tutorial.
+- `target_level="donor"` of `at.get_model_matrix`, `at.GWAS`, `at.StructLMM` and `at.Skat.run_test` is
+  `target_level="group"`.
+- The formula functions `dmean`, `dmax`, `dmedian` and `dfirst` of `at`, which aggregate cells per group, are
+  `group_mean`, `group_max`, `group_median` and `group_first`.
+- `n_donors` of `sim_adata`, `sim_gdata` and `sim_mudata` in `cellink._core.dummy_data` is `n_groups`.
+- `resources.get_dummy_onek1k` downloads `dummy_onek1k_dataset.hd.h5`, the same data in the HiData format, whose
+  `G.uns["dummy_onek1k"]` has `n_groups` and `max_cells_per_group`; `docs/tutorials/generate_dummy_onek1k.py` takes
+  `--n_groups` and `--max_cells_per_group`.
+- The VEP configs `vep`, `vep_offline` and `vep_offline_local` of `tl.run_vep` annotate GRCh38, the build of OneK1K
+  and the dummy dataset, instead of GRCh37, and the offline configs use CADD v1.7 for GRCh38.
+- `at.fetch_slot` searches the levels `("G", "C")` by default.
+- `DAnn` in `cellink._core` holds cellink's donor columns (`donor_id`, `donor_family_id`, `donor_paternal_id`,
+  `donor_maternal_id` and `sex`) and no longer the field names of `MILDataset`.
+- The tutorial DonorData basics is HiData basics.
+
+### Added
+
+- `io.read_*_hd` read the files and stores written by donordata and by cellink 0.1.0, including 2-bit genotype stores,
+  and the older cellink files with the donor level in `G`. Writing such an object again stores it in the HiData format.
+
+## [0.1.0] - 2026-11-20
+
+### Changed
+
+- Requires anndata 0.13.1 or newer, as DonorData does.
+- `DonorData` comes from the [DonorData](https://github.com/theislab/donordata) package. The donor level is `dd.D`
+  instead of `dd.G`, and an optional sample level `S` is available.
+- `io.read_*_dd` and `io.write_*_dd` use DonorData's reading and writing and keep 2-bit genotype stores.
+- The DonorData filters in `pp` and `ml.MILDataset` come from DonorData.
+
+### Removed
+
+- cellink's own `DonorData` class, the DonorData format specification and the EHR tutorial.
+- `donor_key` of `tl.external.run_mixmil`.
+
+### Fixed
+
+- `tl.external.run_mixmil` builds one bag per row of `dd.D`.
+- `sim_mudata` works with mudata 0.4.
+
+## [0.0.2] - 2026-11-15
+
+### Changed
+
+- `tl.external.run_tensorqtl` adds no intercept covariate, which removed the first donor from every
+  test
+
+### Fixed
+
+- `resources.get_gwas_catalog_study_summary_stats` and the eQTL Catalogue loaders give every column
+  one type; a chromosome column mixed integers and strings (#158)
+
+## [0.0.1] - 2026-11-15
+
+### Added
+
+- Config arguments (`config_path`/`config_file`) accept the name of a config shipped with cellink,
+  e.g. `tl.external.configure_ldsc_runner("ldsc_docker")`
+- `resources.get_eqtl_catalog_credible_sets` and `resources.get_eqtl_catalog_lbf`, and `region=` on
+  `resources.get_eqtl_catalog_dataset_associations`
+- `resources.get_pgs_catalog_score_file` in the public API, with `genome_build`, `data_home` and
+  `refresh`
+- `data_home` on `tl.external.run_magma_pipeline` and `tl.external.prepare_magma_inputs`
+- `tl.external.build_known_cis_eqtls_from_tensorqtl`
+- `io.to_pgen`, which writes PLINK 2 files (`.pgen`, `.pvar`, `.psam`), with dosages for non-integer
+  values
+- `lazy=True` on `io.read_h5_dd` and `io.read_dd`: dense `X` and layers are read from the file when
+  computed, as with `io.read_zarr_dd`
+- `jaxqtl` extra
+- `sclinker` extra
+- `n_jobs` on `tl.external.run_magma_pipeline`, `tl.external.genescores_to_annotations` and
+  `tl.external.run_sclinker_heritability`
+- `data_home` and `refresh` on `resources.get_gwas_catalog_study_summary_stats`
+- `tl.external` exports `download_magma_references`, `get_gene_annotation` and `run_scprs`
+- Tutorials: DonorData basics, scEPS
+- API reference pages for sc-linker, scPRS, gsMap, MAGMA and cell-level LDSC
+
+### Changed
+
+- Python >= 3.12 is required; tested on Python 3.12 to 3.14. New minimum versions, e.g. numpy 2.2,
+  pandas 2.3, scipy 1.15, anndata 0.12.2 and zarr 3.1
+- `io.to_plink` writes PLINK 1 files without pandas-plink; `io.to_plink` and `io.to_pgen` read
+  negative values of an integer genotype matrix as missing calls, as in int8 stores read with
+  `backend="zarr"`
+- `io.read_plink` reads `.bim` and `.fam` files separated by any whitespace, strips a trailing
+  `.bed` from `path` and keeps chromosome code 0 as `"0"`
+- `io.to_plink` writes ALT to `.bim` column 5 and `io.read_plink` counts that allele;
+  `count_a1=False` reads files with REF in column 5
+- `tl.external.run_tensorqtl` writes the genotypes with `io.to_pgen` and does not need plink2
+- `io.read_zarr_dd` and `io.read_pgen_zarr` return missing genotype calls as NaN
+- `io.from_sgkit_dataset` stores per-call fields as layers (`GENOTYPE_0`, `GENOTYPE_1`, ...) instead
+  of in `uns`
+- Install messages name the PyPI distribution, e.g. `pip install 'cellink-tools[pgen]'`
+- Directly used dependencies are declared (numpy, scipy, h5py, matplotlib, seaborn, pyyaml, tqdm);
+  `pynndescent<0.7`; the `datasets` extra requires `bio2zarr>=0.2`
+- The `ldsc` extra does not include gsMap, which needs its own environment; the `scdrs` extra does
+  not pin numpy<2
+- The `scooby` extra does not include scooby, which is not on PyPI; the scooby functions show the
+  command that installs it from GitHub (Python 3.12 only). The `tensorqtl` extra installs tensorqtl
+  1.0.10, the version cellink's tensorQTL command line is written for, and only on Python < 3.14
+- `DonorData` keeps the order of cells within each donor
+- `tl.external.run_jaxqtl` runs the jaxqtl 0.3 subcommands `cis`, `nominal` and `trans`, with one
+  parameter per jaxqtl option and `compute-pcs` for expression PCs (`expression_pcs`);
+  `tl.external.read_jaxqtl_results` reads the result file of a scan
+- `tl.external.run_jaxqtl` fits its count models to summed counts with a log library-size offset;
+  `libsize_key` takes the library sizes from a per-cell total over all genes (e.g. `nCount_RNA`)
+- `tl.external.compute_joint_nmf_programs` couples the gene loadings; sc-linker bedgraphs keep the
+  largest score of overlapping intervals
+- `tl.external.compute_nmf_programs` follows sc-linker (Jagadeesh et al. 2022): it factorizes the
+  log-normalized expression in `adata.X` (not the `counts` layer) with scikit-learn's NMF and random
+  initialization (torchnmf only with `device`), fits on the highly variable genes when they are
+  annotated, correlates every expressed gene with the factors, collapses factors whose contributions
+  correlate above 0.8 (`collapse_threshold`) and writes gene scores (`{prefix}_genescores.csv`)
+- `tl.external.estimate_ld_scores_from_donor_data` uses a 1000 kb window
+- `tl.coloc_susie` defaults to `p12=5e-6`
+- `at.acat_test` ignores NaN p-values, rejects non-positive weights and rescales the weights to sum to 1
+- `pp.variant_qc` applies `hwe_pval_threshold`
+- sc-linker gene coordinates have one span per Ensembl gene
+- `resources.get_onek1k` lifts positions to hg19 correctly and names genotype PCs `gPCs_1` to
+  `gPCs_N`
+- `resources.get_dummy_onek1k` loads a new tutorial dataset (300 donors, at most 420 cells per
+  donor)
+- External tool commands run without a shell; BioMart queries use HTTPS with retries; downloads are
+  atomic; the `tensorqtl` extra installs rpy2
+
+### Removed
+
+- LIVI wrappers, extra, config and tutorial: LIVI's association testing imports pandas-plink, which
+  requires numpy < 2. They are kept on the branch `feature/livi`
+- `pandas-plink` and `bed-reader` from the core dependencies
+- The `example.ipynb` placeholder notebook
+
+### Fixed
+
+- `tl.external.run_scdrs`, `run_seismic` and `run_seismic_torch` decide whether to normalize from
+  the values of `X` and do not modify the input
+- Default configs resolve inside the installed package; `LDSCRunner` and `SAIGEQTLRunner` raise for
+  a missing config file
+- eQTL Catalogue accessors use the current FTP/tabix distribution
+- `SCLINKER_ENHANCER_LINKS_GENOME_BUILD` is GRCh37
+- `DonorData.copy()` copies `G` and `C` only when they are views
+- `io.read_zarr_dd` reads `X` and dense layers lazily; `DonorData.write_zarr_dd` chunks them
+  (`x_chunks`)
+- Headerless `.pvar` files; `io.from_sgkit_dataset` reads `chrom`, `a0` and `a1` as strings
+- `pp.log_transform` and `pp.normalize` with `inplace=False` do not modify the input
+- `Skat`, `StructLMM` and `at.utils.davies_pvalue` import their dependencies lazily
+- `tl.external.__all__` lists only existing names
+- `io.stream_pgen_to_zarr(return_adata=True)` returns the AnnData
+- `tl.external.JointNMFWrapper` with current SciPy
+- MAGMA's Entrez-to-Ensembl conversion uses the primary assembly and one Ensembl ID per gene; the
+  MAGMA config ships with the package
+- README and contributing links; `.gitignore` hid files under `tests/data/`
+- `io.to_plink` wrote the maternal ID as paternal ID, truncated dosages and failed on missing sex
+  values; it rounds dosages with a warning, raises for values outside [0, 2] and writes unknown sex
+  as 0
+- `io.to_plink` writes sex codes for "male"/"female" labels and 0/1 coding (`donor_sex_map`);
+  negative codes, such as -1 from `io.read_plink`, are unknown
+- `io.read_plink` keeps quantitative `.fam` phenotypes, which were read as missing (-1)
+- `io.stream_pgen_to_zarr` keeps missing calls missing in int8 and sparse stores, indexes samples by
+  IID and checks that all input files list the same samples
+- `io.read_bgen` always raised; `io.from_sgkit_dataset(X_field="GP")` crashed; the sgkit readers'
+  docs listed `X_field` values that raise
+- NumPy 2, pandas 3, zarr 3, AnnData 0.13, SciPy 1.18, transformers 5 and rpy2 3.6: VCF Zarr
+  alleles, `io.stream_pgen_to_zarr`, `DonorData.write_zarr_dd`, the tensorQTL wrappers,
+  `tl.external.calculate_ld`, `calculate_pcs`, scooby model loading, `run_scdrs(group_analysis=...)`
+  and the colocalization and gsMap tutorials
+- `tl.external.run_jaxqtl` writes gene coordinates as integers, reads results from `out` and returns
+  the output paths with `read_results=False`
+- `resources.liftover_gwas_summary_stats` with float chromosome labels and NA positions
+- Per-query caches of `get_gwas_catalog_studies`, `get_gwas_catalog_genes`, `get_pgs_catalog_scores`
+  and `get_1000genomes_merge_alleles`
+- `tl.external.run_tensorqtl`: `maf_threshold` in the Python API, `read_results=False`, early error
+  without R or qvalue
+- Covariates with missing values, including donor sex, raise in `run_tensorqtl`, `run_jaxqtl` and
+  `run_saigeqtl`; `run_saigeqtl` restricts cis tests to the gene window
+- Singularity runs set `--pwd /data`
+- LDSC helpers accept `ld_wind_kb` or `ld_wind_snp` alone and pass `maf_min`
+- MAGMA input preparation: p-value clipping, allele order, prefixes with dots
+- `tl.external.load_gsmap_results` reads only the requested trait
+- `tl.external.compute_nmf_programs` gave genes without counts the correlations of other genes
+- `tl.coloc_abf` input checks and very strong signals; `tl.coloc_susie` with no credible sets
+- Edge cases in `tl.build_pca_informed_prior`, `tl.subset_gene` and `tl.subset_genomic_region`
+- `cellink.pp` filters with `inplace=True` filter the input
+- `DonorData.sel` aligns boolean Series by label
+- `ml.DonorMILModel` with `cell_mask` and multi-class targets
+- `pl.expression_by_genotype`, `pl.manhattan`, `pl.qq` and `pl.enrichment_scatter`
+- `validate` checks MuData genotypes
+- Path arguments of the MAGMA, gsMap, sc-linker and S-LDSC helpers expand `~`
+- An interrupted extraction of a 1000 Genomes archive is redone instead of being used as complete;
+  data extracted by an earlier version is extracted once more
+- sc-linker's `bedgraph_to_snp_annotation` without bedtools uses the same coordinates as bedtools
+  and is vectorized
+- Tutorials: colocalization, scdrs_seismic, clumping_pruning, pseudobulk_eqtl, the jaxqtl/tensorQTL
+  and SAIGE-QTL eQTL tutorials, cell_level_ldsc_analysis (genome builds, LDSC-SEG control gene set),
+  sclinker (RA GWAS, gene names, AllCoding control), magma_analysis_tutorial (MAGMA build for the
+  operating system, also macOS) and run_dataloader; every tutorial runs in under an hour
+
+### Known limitations
+
+- Reading a sparse `X` or layer from a Zarr v3 store is slow (AnnData's sparse Zarr v3 reader)

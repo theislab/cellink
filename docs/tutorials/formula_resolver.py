@@ -11,9 +11,9 @@
 # ---
 
 # %% [markdown]
-# # Resolving association-test inputs from a `DonorData`
+# # Resolving association-test inputs from a `HiData`
 #
-# `cellink.at.GWAS`, `cellink.at.Skat` and `cellink.at.StructLMM` take a `DonorData` or an
+# `cellink.at.GWAS`, `cellink.at.Skat` and `cellink.at.StructLMM` take a `HiData` or an
 # `AnnData` and nothing else. Phenotype, covariates and environments are formula strings
 # evaluated against that object, and the variants are whatever the object holds, so you pick
 # a region by subsetting instead of passing a matrix around.
@@ -21,7 +21,7 @@
 # Two families of functions move values between the donor and cell levels:
 #
 # - `crepeat(x)` copies a donor-level value to each of that donor's cells.
-# - `dmean(x)`, `dfirst(x)`, `dmax(x)` and `dmedian(x)` collapse a cell-level variable to
+# - `group_mean(x)`, `group_first(x)`, `group_max(x)` and `group_median(x)` collapse a cell-level variable to
 #   one value per donor.
 #
 # We use real OneK1K genotypes, donors and cell types, and simulate the expression on top.
@@ -41,7 +41,7 @@ import numpy as np
 import pandas as pd
 from liftover import get_lifter
 
-from cellink import DonorData
+from cellink import HiData
 from cellink.at import GWAS, Skat, StructLMM, get_model_matrix
 from cellink.resources import get_onek1k
 
@@ -175,7 +175,7 @@ slope = EFFECT_SIGN * np.sqrt(VE_BURDEN) + gamma
 ve_noise = 1.0 - slope**2 - VE_RANDOM
 assert (ve_noise > 0).all(), "realised slope leaves no room for noise"
 
-donor_ids = dd.C.obs[dd.donor_id].astype(str)  # a Categorical would poison the arithmetic
+donor_ids = dd.C.obs[dd.group_id].astype(str)  # a Categorical would poison the arithmetic
 states = dd.C.obs["cell_state"].astype(str)
 per_cell = pd.DataFrame({"burden": burden, "R": R}, index=dd.G.obs_names.astype(str)).reindex(donor_ids)
 
@@ -193,7 +193,7 @@ print(f"realised gamma: {gamma[list(B_STATES)].round(3).to_dict()}")
 # is the slope shared by all cell types. The gap between it and the blue fit is `gamma`.
 
 # %%
-pseudobulk = dd.C.obs.groupby([dd.donor_id, "cell_state"], observed=True)["sim_expr"].mean().unstack()
+pseudobulk = dd.C.obs.groupby([dd.group_id, "cell_state"], observed=True)["sim_expr"].mean().unstack()
 donor_burden = dd.G.obs["burden"].reindex(pseudobulk.index.astype(str))
 
 fig, axes = plt.subplots(1, 3, figsize=(11, 3.4), sharex=True, sharey=True)
@@ -220,7 +220,7 @@ fig.tight_layout()
 # with `dfirst`. `@gPC[1:5]` expands to the first five genotype PCs.
 
 # %%
-get_model_matrix(dd, "dfirst(sex) + dfirst(age) + @gPC[1:5]", target_level="donor").head()
+get_model_matrix(dd, "group_first(sex) + group_first(age) + @gPC[1:5]", target_level="group").head()
 
 # %% [markdown]
 # Going the other way, `crepeat` copies the donor genotype to every cell so it can be
@@ -233,7 +233,7 @@ get_model_matrix(dd, "crepeat(rs1574036) * cell_state", target_level="cell").col
 # %% [markdown]
 # ## `GWAS`: one test per cell type
 #
-# `dmean()` builds the pseudobulk phenotype inside the formula from whatever cells the
+# `group_mean()` builds the pseudobulk phenotype inside the formula from whatever cells the
 # object holds. Subset the object to one cell type and you get that cell type's mean. The
 # burden is a derived vector and doesn't live in `.X`, so we wrap it in its own `AnnData`.
 #
@@ -242,8 +242,8 @@ get_model_matrix(dd, "crepeat(rs1574036) * cell_state", target_level="cell").col
 
 # %%
 MIN_CELLS, MIN_DONORS = 10, 100
-COVARIATES = "dfirst(sex) + dfirst(age) + @gPC[1:5]"
-counts = dd.C.obs.groupby([dd.donor_id, "cell_state"], observed=True).size().unstack(fill_value=0)
+COVARIATES = "group_first(sex) + group_first(age) + @gPC[1:5]"
+counts = dd.C.obs.groupby([dd.group_id, "cell_state"], observed=True).size().unstack(fill_value=0)
 
 n_eligible = (counts[cell_types] >= MIN_CELLS).sum().sort_values()
 fig, ax = plt.subplots(figsize=(6, 3.6))
@@ -269,7 +269,7 @@ for state in cell_types:
     dd_s = dd_s[donors, :, :, :].copy()
 
     tested = ad.AnnData(X=dd_s.G.obs[["burden", "rs1574036"]].to_numpy(dtype=float), obs=dd_s.G.obs)
-    gwas = GWAS(Y="dmean(sim_expr)", F=COVARIATES, data=dd_s, target_level="donor")
+    gwas = GWAS(Y="group_mean(sim_expr)", F=COVARIATES, data=dd_s, target_level="group")
     gwas.test_association(tested)
 
     pv, beta, se = (np.ravel(a) for a in (gwas.getPv(), gwas.getBetaSNP(), gwas.getBetaSNPste()))
@@ -326,7 +326,7 @@ fig.tight_layout()
 #
 # `E` is a formula like the other inputs. We drop the intercept because a constant
 # environment can't carry an interaction. The phenotype is per cell and the burden is per
-# donor, so we pass the burden as a `DonorData` and StructLMM copies it to each cell.
+# donor, so we pass the burden as a `HiData` and StructLMM copies it to each cell.
 #
 # You get one p-value per variant column, not one per cell. The cells are the rows, and all
 # 12 columns of `E` are tested together as a single variance component.
@@ -336,7 +336,7 @@ MAX_CELLS_PER_DONOR = 5  # a cell-level model over 12 types x 982 donors is too 
 
 keep = dd.C.obs.loc[dd.C.obs["cell_state"].isin(cell_types)]
 sampled = (
-    keep.groupby([dd.donor_id, "cell_state"], observed=True)
+    keep.groupby([dd.group_id, "cell_state"], observed=True)
     .apply(lambda df: df.sample(min(len(df), MAX_CELLS_PER_DONOR), random_state=0))
     .index.get_level_values(-1)
 )
@@ -347,7 +347,7 @@ dd_i.C.obs["cell_state"] = dd_i.C.obs["cell_state"].cat.remove_unused_categories
 
 def burden_of(d):
     """Wrap the burden as the variant set of `d`; it is derived, so it is not in `.X`."""
-    return DonorData(G=ad.AnnData(X=d.G.obs[["burden"]].to_numpy(dtype=float), obs=d.G.obs), C=d.C)
+    return HiData(G=ad.AnnData(X=d.G.obs[["burden"]].to_numpy(dtype=float), obs=d.G.obs), C=d.C, group_id=d.group_id)
 
 
 slmm = StructLMM(
@@ -399,12 +399,12 @@ dd_b = dd[:, :, dd.C.obs["cell_state"].eq("B_Mem").to_numpy(), :].copy()
 dd_b = dd_b[counts.index[counts["B_Mem"] >= MIN_CELLS], :, :, :].copy()
 dd_cis = dd_b[:, variant_names, :, :].copy()
 
-Skat(a=1, b=1, min_threshold=1).run_test(Y="dmean(sim_expr)", F="dfirst(sex) + dfirst(age)", data=dd_cis)
+Skat(a=1, b=1, min_threshold=1).run_test(Y="group_mean(sim_expr)", F="group_first(sex) + group_first(age)", data=dd_cis)
 
 # %% [markdown]
 # ## Plain `AnnData`
 #
-# `target_level` is only needed because a `DonorData` has two levels. A plain `AnnData` has
+# `target_level` is only needed because a `HiData` has two levels. A plain `AnnData` has
 # one, so you leave it out. The aggregation functions aren't allowed there either, so we
 # build the donor-level table with `dmean`/`dfirst` first and pass it in ready to use.
 #
@@ -417,7 +417,7 @@ g = unit(dd_b.G.obs["rs1574036"].to_numpy(dtype=float))
 
 donor = dd_b.G.obs[["rs1574036"]].copy()
 donor["expr"] = EFFECT_SIGN * np.sqrt(VE_SNP) * g + np.sqrt(1.0 - VE_SNP) * rng.normal(0, 1, len(g))
-donor["age"] = get_model_matrix(dd_b, "dfirst(age) - 1", target_level="donor").to_numpy().ravel()
+donor["age"] = get_model_matrix(dd_b, "group_first(age) - 1", target_level="group").to_numpy().ravel()
 
 donor_adata = ad.AnnData(X=donor[["rs1574036"]].to_numpy(dtype=float), obs=donor[["expr", "age"]])
 gwas_adata = GWAS(Y="expr", F="age", data=donor_adata)  # no `target_level`: there is only one

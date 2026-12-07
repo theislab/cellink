@@ -2,125 +2,6 @@ import anndata
 import dask.array as da
 import numpy as np
 
-from cellink._core import DonorData
-
-
-def cell_level_obs_filter(
-    dd: DonorData,
-    cell_level_key: str = None,
-    cell_level_values: str | list | np.ndarray = None,
-    *,
-    inplace: bool = True,
-    copy: bool = True,
-) -> DonorData | None:
-    """
-    Filter DonorData based on cell level observations information.
-
-    Parameters
-    ----------
-    inplace
-        Perform computation inplace or return result.
-
-    Returns
-    -------
-    Depending on `inplace`, returns the following arrays or directly subsets
-    and annotates the data matrix.
-
-    Example
-    -------
-    >>> celltype_key = "celltype"
-    >>> cell_type = "CD8"
-    >>> cl.pp.cell_level_obs_filter(dd, celltype_key, cell_type, inplace=False, copy=True)
-    """
-    if isinstance(cell_level_values, str):
-        dd = dd.sel(C_obs=dd.C.obs[cell_level_key] == cell_level_values)
-    elif isinstance(cell_level_values, list):
-        dd = dd.sel(C_obs=dd.C.obs[cell_level_key].isin(cell_level_values))
-    elif isinstance(cell_level_values, np.ndarray):
-        dd = dd.sel(C_obs=np.isin(dd.C.obs[cell_level_key].values, cell_level_values))
-
-    if inplace:
-        return None
-    return dd.copy() if copy else dd
-
-
-def donor_level_obs_filter(
-    dd: DonorData,
-    donor_level_key: str = None,
-    donor_level_values: str | list | np.ndarray = None,
-    *,
-    inplace: bool = True,
-    copy: bool = True,
-) -> DonorData | None:
-    """
-    Filter DonorData based on donor level observations information.
-
-    Parameters
-    ----------
-    inplace
-        Perform computation inplace or return result.
-
-    Returns
-    -------
-    Depending on `inplace`, returns the following arrays or directly subsets
-    and annotates the data matrix.
-
-    Example
-    -------
-    >>> donor_key = "disease_state"
-    >>> disease_key = "COVID-19"
-    >>> cl.pp.cell_level_obs_filter(dd, donor_key, disease_key, inplace=False, copy=True)
-    """
-    if isinstance(donor_level_values, str):
-        dd = dd.sel(G_obs=dd.G.obs[donor_level_key] == donor_level_values)
-    elif isinstance(donor_level_values, list):
-        dd = dd.sel(G_obs=dd.G.obs[donor_level_key].isin(donor_level_values))
-    elif isinstance(donor_level_values, np.ndarray):
-        dd = dd.sel(G_obs=np.isin(dd.G.obs[donor_level_key].values, donor_level_values))
-
-    if inplace:
-        return None
-    return dd.copy() if copy else dd
-
-
-def donor_level_var_filter(
-    dd: DonorData,
-    *,
-    donor_level_key: str = None,
-    donor_level_values: str | list | np.ndarray = None,
-    inplace: bool = True,
-    copy: bool = True,
-) -> DonorData | None:
-    """
-    Filter DonorData based on cell level variables information.
-
-    Parameters
-    ----------
-    inplace
-        Perform computation inplace or return result.
-
-    Returns
-    -------
-    Depending on `inplace`, returns the following arrays or directly subsets
-    and annotates the data matrix.
-
-    Example
-    -------
-    >>> chromosome_key = "chromosome"
-    >>> chromosome_value = 2
-    >>> cl.pp.cell_level_obs_filter(dd, chromosome_key, chromosome_value, inplace=False, copy=True)
-    """
-    if isinstance(donor_level_values, str):
-        dd = dd.sel(G_var=dd.G.var[donor_level_key] == donor_level_values)
-    elif isinstance(donor_level_values, list):
-        dd = dd.sel(G_var=dd.G.var[donor_level_key].isin(donor_level_values))
-    elif isinstance(donor_level_values, np.ndarray):
-        dd = dd.sel(G_var=np.isin(dd.G.var[donor_level_key].values, donor_level_values))
-
-    if inplace:
-        return None
-    return dd.copy() if copy else dd
-
 
 def low_abundance_filter(
     adata: anndata.AnnData,
@@ -149,7 +30,8 @@ def low_abundance_filter(
     inplace
         Whether to update `adata` or return a copy of the new AnnData object.
     copy
-        Whether to modify a copied input object. Not compatible with inplace=False.
+        With ``inplace=False``, return a copy instead of a view of `adata`. Ignored when
+        ``inplace`` is True.
 
     Returns
     -------
@@ -170,12 +52,11 @@ def low_abundance_filter(
     abundance_filter = abundance >= abundance_threshold
     abundance_filter = abundance_filter.compute() if isinstance(abundance_filter, da.Array) else abundance_filter
 
-    adata = adata[:, abundance_filter].copy()
-
     if inplace:
-        adata.X = adata.X
+        adata._inplace_subset_var(abundance_filter)
         return None
-    return adata.copy() if copy else adata
+    subset = adata[:, abundance_filter]
+    return subset.copy() if copy else subset
 
 
 def missing_values_filter(
@@ -196,7 +77,8 @@ def missing_values_filter(
     inplace
         Whether to update `adata` or return a copy of the new AnnData object.
     copy
-        Whether to modify copied input object. Not compatible with inplace=False.
+        With ``inplace=False``, return a copy instead of a view of `adata`. Ignored when
+        ``inplace`` is True.
 
     Returns
     -------
@@ -213,12 +95,11 @@ def missing_values_filter(
     valid_features = missing_ratio <= max_missing_ratio
     valid_features = valid_features.compute() if isinstance(valid_features, da.Array) else valid_features
 
-    adata = adata[:, valid_features]
-
     if inplace:
-        adata.X = adata.X
+        adata._inplace_subset_var(valid_features)
         return None
-    return adata.copy() if copy else adata
+    subset = adata[:, valid_features]
+    return subset.copy() if copy else subset
 
 
 def log_transform(
@@ -243,7 +124,8 @@ def log_transform(
     inplace
         Whether to update `adata` or return a copy of the new AnnData object.
     copy
-        Whether to modify copied input object. Not compatible with inplace=False.
+        With ``inplace=False``, write the result into a copy of `adata` and leave `adata`
+        unchanged. Ignored when ``inplace`` is True.
 
     Returns
     -------
@@ -286,7 +168,8 @@ def normalize(
     inplace
         Whether to update `adata` or return a copy of the new AnnData object.
     copy
-        Whether to modify copied input object. Not compatible with inplace=False.
+        With ``inplace=False``, write the result into a copy of `adata` and leave `adata`
+        unchanged. Ignored when ``inplace`` is True.
 
     Returns
     -------

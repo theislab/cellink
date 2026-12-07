@@ -7,7 +7,7 @@ import numpy.linalg as la
 import scipy
 import scipy.stats as st
 
-from cellink._core import DonorData
+from cellink._core import HiData
 from cellink.at.base_model import fetch_raw_slot, to_numpy, variant_matrix
 from cellink.at.utils import (
     davies_pvalue,
@@ -145,12 +145,12 @@ class Skat:
         Y: str = None,
         F: str | None = None,
         *,
-        data: DonorData | anndata.AnnData,
-        target_level: Literal["donor", "cell"] | None = None,
+        data: HiData | anndata.AnnData,
+        target_level: Literal["group", "cell"] | None = None,
     ) -> float:
         """Run the SKAT test for association between `Y` and the variants in `data`.
 
-        The variant set is `data.G.X` for a `DonorData` and `data.X` for an
+        The variant set is `data.G.X` for a `HiData` and `data.X` for an
         `AnnData`; subset the object beforehand to test a region.
 
         Parameters
@@ -160,20 +160,19 @@ class Skat:
         F : str, optional
             Covariates, resolved against `data` with an intercept column kept.
             If omitted, an intercept-only null model is used.
-        data : DonorData or AnnData
+        data : HiData or AnnData
             Container `Y`/`F` are resolved against, and the source of the variants.
-        target_level : {"donor", "cell"}, optional
-            Level `Y`/`F` are resolved at. Defaults to "donor" for a `DonorData`,
-            since SKAT's variants are donor-level.
+        target_level : {"group", "cell"}, optional
+            Level `Y`/`F` are resolved at. Defaults to "group" for a `HiData`,
+            since SKAT's variants are group-level.
         """
-        assert isinstance(data, anndata.AnnData | DonorData), "data must be an anndata.AnnData or a DonorData"
+        assert isinstance(data, anndata.AnnData | HiData), "data must be an anndata.AnnData or a HiData"
         assert isinstance(Y, str), "Y must be a string"
 
-        # Skat's variants are always donor-level; default to that for a DonorData
-        # rather than requiring every caller to pass target_level explicitly. This
-        # has to happen before Y/F are resolved, since the resolver needs the level.
-        if isinstance(data, DonorData) and target_level is None:
-            target_level = "donor"
+        # Skat's variants are always group-level; default to that for a HiData
+        # rather than requiring every caller to pass target_level explicitly.
+        if isinstance(data, HiData) and target_level is None:
+            target_level = "group"
 
         Y_arr = to_numpy(fetch_raw_slot(data, Y, "Y", target_level=target_level, add_intercept=False))
         if F is None:

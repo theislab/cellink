@@ -7,7 +7,7 @@ from anndata import AnnData
 
 from cellink._core.dummy_data import sim_gdata
 from cellink.at import utils
-from cellink.at.acat import compute_acat
+from cellink.at.acat import acat_test, compute_acat
 from cellink.at.gwas import GWAS
 
 logging.basicConfig(level=logging.INFO)
@@ -89,7 +89,7 @@ def test_burden_testing():
     number_causal_variants = 50  # number of causal variants
     vg = 0.3  # variance explained by the causal variants
 
-    gdata = sim_gdata(n_donors=N, n_snps=S)
+    gdata = sim_gdata(n_groups=N, n_snps=S)
     gdata.X = np.asarray(np.random.choice([0, 1, 2], size=(N, S), p=[0.99, 0.005, 0.005]), dtype=np.float64)
 
     Y, *_ = utils.generate_phenotype(gdata.X, vg=vg, number_causal_variants=number_causal_variants)
@@ -97,7 +97,7 @@ def test_burden_testing():
     gdata.obs["pheno_perm"] = np.random.permutation(Y.ravel())
 
     # the burden is the sum of the variants (arbitrary); a derived vector has to be
-    # wrapped in its own object, since the models only take DonorData/AnnData now
+    # wrapped in its own object, since the models only take HiData/AnnData now
     burden = AnnData(X=gdata.X.sum(axis=1, keepdims=True), obs=gdata.obs)
 
     gwas = GWAS(Y="pheno", data=gdata)
@@ -121,7 +121,7 @@ def test_skat_testing():
     number_causal_variants = 3  # number of causal variants
     vg = 0.1  # variance explained by the causal variants
 
-    gdata = sim_gdata(n_donors=N, n_snps=S)
+    gdata = sim_gdata(n_groups=N, n_snps=S)
     gdata.X = np.asarray(np.random.choice([0, 1, 2], size=(N, S), p=[0.9, 0.05, 0.05]), dtype=np.float64)
     logger.info(f"number of variants: {gdata.X.sum(1)}")
 
@@ -148,7 +148,7 @@ def test_acat_testing():
     number_causal_variants = 50  # number of causal variants
     vg = 0.15  # variance explained by the causal variants
 
-    gdata = sim_gdata(n_donors=N, n_snps=S)
+    gdata = sim_gdata(n_groups=N, n_snps=S)
     gdata.X = np.asarray(np.random.choice([0, 1, 2], size=(N, S), p=[0.9, 0.05, 0.05]), dtype=np.float64)
 
     Y, *_ = utils.generate_phenotype(gdata.X, vg=vg, number_causal_variants=number_causal_variants)
@@ -200,7 +200,7 @@ def _simulate_for_skat(seed, ve_g, ve_cov=0.3, confounded=False, N=500, S=30, K=
     rng = np.random.default_rng(seed)
     unit = lambda x: (x - x.mean()) / x.std()
 
-    gdata = sim_gdata(n_donors=N, n_snps=S)
+    gdata = sim_gdata(n_groups=N, n_snps=S)
     gdata.X = np.asarray(rng.choice([0, 1, 2], size=(N, S), p=[0.9, 0.05, 0.05]), dtype=np.float64)
 
     betas = np.zeros(S)
@@ -265,7 +265,7 @@ def test_run_burden_test_resolves_from_anndata():
 
     rng = np.random.default_rng(3)
     N, S = 300, 20
-    gdata = sim_gdata(n_donors=N, n_snps=S)
+    gdata = sim_gdata(n_groups=N, n_snps=S)
     gdata.X = np.asarray(rng.choice([0, 1, 2], size=(N, S), p=[0.9, 0.05, 0.05]), dtype=np.float64)
 
     annotation_cols = ["maf_beta", "tss_distance"]
@@ -285,13 +285,13 @@ def test_run_burden_test_resolves_from_anndata():
     assert set(rdf.columns) >= {"burden_gene", "egene", "weight_col", "pv", "beta", "betaste", "lrt"}
 
 
-def _structlmm_donordata(seed=0, n_donors=40, n_snps=4):
-    """A DonorData with a cell-level phenotype and a cell-state factor to use as E."""
-    from cellink import DonorData
+def _structlmm_donordata(seed=0, n_groups=40, n_snps=4):
+    """A HiData with a cell-level phenotype and a cell-state factor to use as E."""
+    from cellink import HiData
     from cellink._core.dummy_data import sim_adata
 
     rng = np.random.default_rng(seed)
-    dd = DonorData(G=sim_gdata(n_donors=n_donors, n_snps=n_snps), C=sim_adata(n_donors=n_donors))
+    dd = HiData(G=sim_gdata(n_groups=n_groups, n_snps=n_snps), C=sim_adata(n_groups=n_groups), group_id="donor_id")
     dd.G.obs["sex"] = rng.integers(0, 2, dd.G.n_obs).astype(float)
     dd.C.obs["expr"] = rng.standard_normal(dd.C.n_obs)
     # `sim_adata` stores celltype as object dtype, so there are no empty levels here;
@@ -346,7 +346,7 @@ def test_structlmm_donor_level_with_anndata():
     from cellink.at.structlmm import StructLMM
 
     rng = np.random.default_rng(2)
-    gdata = sim_gdata(n_donors=60, n_snps=3)
+    gdata = sim_gdata(n_groups=60, n_snps=3)
     gdata.obs["pheno"] = rng.standard_normal(gdata.n_obs)
     gdata.obs["env"] = rng.standard_normal(gdata.n_obs)
 
@@ -362,7 +362,7 @@ def test_structlmm_rejects_arrays():
     from cellink.at.structlmm import StructLMM
 
     rng = np.random.default_rng(3)
-    gdata = sim_gdata(n_donors=30, n_snps=3)
+    gdata = sim_gdata(n_groups=30, n_snps=3)
     gdata.obs["pheno"] = rng.standard_normal(gdata.n_obs)
     gdata.obs["env"] = rng.standard_normal(gdata.n_obs)
 
@@ -384,7 +384,7 @@ def test_gwas_realigns_reordered_observations():
     a true p=4e-15 association read as p=0.17.
     """
     rng = np.random.default_rng(0)
-    gdata = sim_gdata(n_donors=200, n_snps=4)
+    gdata = sim_gdata(n_groups=200, n_snps=4)
     gdata.X = np.asarray(rng.choice([0, 1, 2], size=(200, 4)), dtype=np.float64)
     gdata.obs["pheno"] = gdata.X[:, 0] * 0.8 + rng.standard_normal(200)
 
@@ -402,7 +402,7 @@ def test_gwas_realigns_reordered_observations():
 def test_gwas_rejects_mismatched_observations():
     """A partially overlapping object is an error, not something to silently reindex."""
     rng = np.random.default_rng(1)
-    gdata = sim_gdata(n_donors=60, n_snps=3)
+    gdata = sim_gdata(n_groups=60, n_snps=3)
     gdata.obs["pheno"] = rng.standard_normal(gdata.n_obs)
 
     gwas = GWAS(Y="pheno", data=gdata)
@@ -417,7 +417,7 @@ def test_structlmm_realigns_reordered_observations():
     from cellink.at.structlmm import StructLMM
 
     rng = np.random.default_rng(2)
-    gdata = sim_gdata(n_donors=80, n_snps=2)
+    gdata = sim_gdata(n_groups=80, n_snps=2)
     gdata.obs["pheno"] = rng.standard_normal(gdata.n_obs)
     gdata.obs["env"] = rng.standard_normal(gdata.n_obs)
 
@@ -429,17 +429,17 @@ def test_structlmm_realigns_reordered_observations():
     np.testing.assert_allclose(slmm.interaction_test(shuffled, exact=True), aligned, rtol=1e-10)
 
 
-def _sparse_and_dense_anndata(seed=0, n_donors=200, n_snps=6):
+def _sparse_and_dense_anndata(seed=0, n_groups=200, n_snps=6):
     """The same genotypes as a sparse AnnData and a dense one."""
     import pandas as pd
     import scipy.sparse as sp
     from anndata import AnnData
 
     rng = np.random.default_rng(seed)
-    dense = np.asarray(rng.choice([0, 1, 2], size=(n_donors, n_snps), p=[0.9, 0.05, 0.05]), dtype=np.float64)
+    dense = np.asarray(rng.choice([0, 1, 2], size=(n_groups, n_snps), p=[0.9, 0.05, 0.05]), dtype=np.float64)
     obs = pd.DataFrame(
-        {"pheno": rng.standard_normal(n_donors), "env": rng.standard_normal(n_donors)},
-        index=[f"D{i}" for i in range(n_donors)],
+        {"pheno": rng.standard_normal(n_groups), "env": rng.standard_normal(n_groups)},
+        index=[f"D{i}" for i in range(n_groups)],
     )
     var = pd.DataFrame(index=[f"snp{i}" for i in range(n_snps)])
     return AnnData(X=sp.csr_matrix(dense), obs=obs, var=var), AnnData(X=dense, obs=obs.copy(), var=var)
@@ -491,22 +491,42 @@ def test_gwas_accepts_dask_x():
     np.testing.assert_allclose(gwas_lazy.getPv(), gwas_dense.getPv())
 
 
-def test_gwas_rejects_cell_level_donordata():
+def test_gwas_rejects_cell_level_hidata():
     """Cell-level Y against donor-level genotypes is pseudo-replication, so refuse it up front.
 
     Regression: `test_association` read `dd.G.X` unconditionally, so a cell-level Y either
     blew up on shapes or, when donor and cell counts coincided, paired rows incorrectly.
     """
-    from cellink import DonorData
+    from cellink import HiData
     from cellink._core.dummy_data import sim_adata
 
-    dd = DonorData(G=sim_gdata(n_donors=20, n_snps=3), C=sim_adata(n_donors=20))
+    dd = HiData(G=sim_gdata(n_groups=20, n_snps=3), C=sim_adata(n_groups=20), group_id="donor_id")
     dd.C.obs["expr"] = np.random.default_rng(0).standard_normal(dd.C.n_obs)
 
     with pytest.raises(ValueError, match="one row per donor"):
         GWAS(Y="expr", data=dd, target_level="cell")
 
     # the supported route: aggregate to donors
-    gwas = GWAS(Y="dmean(expr)", data=dd, target_level="donor")
+    gwas = GWAS(Y="group_mean(expr)", data=dd, target_level="group")
     gwas.test_association(dd)
     assert gwas.getPv().shape == (dd.G.n_vars, 1)
+
+
+def test_acat_ignores_nan_pvalues():
+    assert acat_test(np.array([0.01, np.nan, 0.5])) == pytest.approx(acat_test(np.array([0.01, 0.5])))
+    assert np.isnan(acat_test(np.array([np.nan, np.nan])))
+    assert acat_test(np.array([0.2])) == pytest.approx(0.2)
+
+
+def test_acat_rejects_non_positive_weights():
+    with pytest.raises(AssertionError, match="positive"):
+        acat_test(np.array([0.01, 0.5]), weights=np.array([-1.0, 2.0]))
+    with pytest.raises(AssertionError, match="positive"):
+        acat_test(np.array([0.01, 0.5]), weights=np.array([0.0, 1.0]))
+
+
+def test_acat_drops_weights_of_nan_pvalues_and_normalises():
+    weighted = acat_test(np.array([0.01, np.nan, 0.5]), weights=np.array([2.0, 7.0, 2.0]))
+    assert weighted == pytest.approx(acat_test(np.array([0.01, 0.5])))
+    rows = compute_acat(np.array([[0.01, np.nan, 0.5]]), weights=np.array([1.0, 1.0, 1.0]))
+    assert rows[0] == pytest.approx(acat_test(np.array([0.01, 0.5])))

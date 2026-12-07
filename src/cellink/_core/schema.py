@@ -1,13 +1,23 @@
 from __future__ import annotations
 
+import warnings
+
+import hidata
 import pandas as pd
 import pandera.pandas as pa
+from hidata import HIDATA_ENCODING_TYPE, HIDATA_ENCODING_VERSION, HiDataSchemaError
 from pandera.pandas import Column, DataFrameSchema
 
 from .data_fields import VAnn
 
-DONORDATA_ENCODING_TYPE = "donordata"
-DONORDATA_ENCODING_VERSION = "0.1.0"
+__all__ = [
+    "HIDATA_ENCODING_TYPE",
+    "HIDATA_ENCODING_VERSION",
+    "GENO_VAR_SCHEMA",
+    "HiDataSchemaError",
+    "require_genotypes",
+    "validate",
+]
 
 GENO_VAR_SCHEMA = DataFrameSchema(
     {
@@ -21,25 +31,23 @@ GENO_VAR_SCHEMA = DataFrameSchema(
 )
 
 
-class DonorDataSchemaError(ValueError):
-    """Raised by `validate()` when a `DonorData` object does not conform to the
-    documented on-disk schema (required `.var` fields, or donor-axis alignment)."""
+def validate(hd, check_var: bool = True) -> bool:
+    """Check a `HiData` object against cellink's schema.
 
-
-def validate(dd, check_var: bool = True, check_donor_alignment: bool = True) -> bool:
-    """Check a `DonorData` object against cellink's documented schema.
+    Runs :func:`hidata.validate`, which checks that the levels are consistent, and then
+    the variant annotations of the group level.
 
     Parameters
     ----------
-    dd : DonorData
+    hd : HiData
         The object to check.
     check_var : bool, default=True
-        Validate `dd.G.var` against `GENO_VAR_SCHEMA` (chrom/pos/a0/a1 present,
-        correctly typed).
-    check_donor_alignment : bool, default=True
-        Validate that `dd.G`'s and `dd.C`'s donor axes are the same set, in the
-        same order. This is the invariant `DonorData._match_donors` establishes at
-        construction time, made independently checkable here.
+        Validate `hd.G.var` against `GENO_VAR_SCHEMA` (chrom/pos/a0/a1 present,
+        correctly typed) and check that every variant is biallelic: an `a1` with
+        several ALT alleles fails, and multi-allelic sites split into biallelic
+        records (several records at one position) are reported with a warning.
+        When `hd.G` is a MuData, the `var` of every modality with a `chrom` column
+        is validated.
 
     Returns
     -------
@@ -48,40 +56,57 @@ def validate(dd, check_var: bool = True, check_donor_alignment: bool = True) -> 
 
     Raises
     ------
-    DonorDataSchemaError
-        If any check fails, with a message naming the specific field or donor
-        mismatch found.
+    HiDataSchemaError
+        If any check fails, with a message naming the field or level that failed.
     """
+    hidata.validate(hd)
     if check_var:
-        try:
-            GENO_VAR_SCHEMA.validate(dd.G.var)
-        except pa.errors.SchemaError as e:
-            raise DonorDataSchemaError(f"dd.G.var failed schema validation: {e}") from e
-
-    if check_donor_alignment:
-        g_donors = pd.unique(pd.Series(_donor_ids(dd.G, dd.donor_id)))
-        c_donors = pd.unique(pd.Series(_donor_ids(dd.C, dd.donor_id)))
-        if set(g_donors) != set(c_donors):
-            only_g = sorted(set(g_donors) - set(c_donors))
-            only_c = sorted(set(c_donors) - set(g_donors))
-            raise DonorDataSchemaError(
-                f"dd.G and dd.C cover different donors ({len(g_donors)} vs. {len(c_donors)} "
-                f"unique); only in G: {only_g[:8]}, only in C: {only_c[:8]}. "
-                "DonorData's own construction should never allow this."
-            )
-        if list(g_donors) != list(c_donors):
-            raise DonorDataSchemaError(
-                "dd.G and dd.C donor axes are not in the same order; this is exactly the "
-                "silent-mismatch failure mode DonorData's constructor exists to prevent, and "
-                "should not be reachable through the public API."
-            )
+        if hd.G_type == "table":
+            raise HiDataSchemaError("hd.G is a group table without variants; pass check_var=False to skip it.")
+        if hasattr(hd.G, "mod"):
+            tables = {f"hd.G['{name}'].var": mod.var for name, mod in hd.G.mod.items() if VAnn.chrom in mod.var}
+            if not tables:
+                raise HiDataSchemaError(f"No modality of hd.G has a '{VAnn.chrom}' column in its var.")
+        else:
+            tables = {"hd.G.var": hd.G.var}
+        for name, var in tables.items():
+            try:
+                GENO_VAR_SCHEMA.validate(var)
+            except pa.errors.SchemaError as e:
+                raise HiDataSchemaError(f"{name} failed schema validation: {e}") from e
+            _check_biallelic(name, var)
 
     return True
 
 
-def _donor_ids(modality, donor_id: str):
-    """Donor identifiers for one side of a DonorData, one entry per row of that side.
+def _check_biallelic(name: str, var: pd.DataFrame) -> None:
+    """Reject records with several ALT alleles and report multi-allelic sites split into biallelic records."""
+    multi = var[VAnn.a1].astype(str).str.contains(",", regex=False)
+    if multi.any():
+        raise HiDataSchemaError(
+            f"{name} has {int(multi.sum()):,} variants with more than one ALT allele in '{VAnn.a1}', which cannot be "
+            "coded as one ALT count; split them into biallelic records first."
+        )
+    key = pd.MultiIndex.from_arrays([var[VAnn.chrom].astype(str).to_numpy(), var[VAnn.pos].to_numpy()])
+    shared = key.duplicated(keep=False)
+    if shared.any():
+        warnings.warn(
+            f"{name} has {int(shared.sum()):,} variants at {int(len(set(key[shared]))):,} multi-allelic sites "
+            "(biallelic records sharing a position); association tests treat each as its ALT allele against all "
+            "other alleles. cellink.pp.multiallelic_sites marks them.",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
+def require_genotypes(hd):
+    """Return the genotypes `hd.G` of a `HiData`.
+
+    Raises
+    ------
+    ValueError
+        If `hd.G` is a group table, which holds no genotypes.
     """
-    if donor_id in modality.obs.columns:
-        return modality.obs[donor_id].to_numpy()
-    return modality.obs_names
+    if isinstance(hd.G, pd.DataFrame):
+        raise ValueError("This function needs genotypes in hd.G, but hd.G is a group table without genotypes.")
+    return hd.G

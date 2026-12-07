@@ -93,3 +93,35 @@ def test_fetch_slot_plain_mudata():
 
     result = fetch_slot(mdata, "pheno")
     np.testing.assert_array_equal(result.to_numpy(), np.arange(n))
+
+
+def _donor_table_hd():
+    from cellink import HiData
+
+    donors = pd.DataFrame({"age": np.arange(10.0)}, index=pd.Index([f"D{i}" for i in range(10)], name="donor_id"))
+    hd = HiData(G=donors, C=sim_adata(), group_id="donor_id")
+    hd.obsm["gPCs"] = np.arange(20.0).reshape(10, 2)
+    return hd
+
+
+def test_fetch_slot_group_level():
+    from cellink import HiData
+    from cellink._core.dummy_data import sim_gdata
+
+    adata = sim_adata()
+    gdata = sim_gdata(adata=adata)
+    gdata.obs["age"] = np.arange(gdata.n_obs, dtype=float)
+    hd = HiData(G=gdata, C=adata, group_id="donor_id")
+    result = fetch_slot(hd, "age")
+    assert result.attrs["axis"] == "obs"
+    pd.testing.assert_series_equal(result, hd.G.obs["age"])
+    assert len(fetch_slot(hd, "celltype")) == hd.n_cells
+
+
+def test_fetch_slot_donor_table():
+    hd = _donor_table_hd()
+    result = fetch_slot(hd, "age")
+    assert result.attrs["axis"] == "obs"
+    pd.testing.assert_series_equal(result, hd.G["age"])
+    np.testing.assert_array_equal(fetch_slot(hd, "gPCs").to_numpy(), hd.obsm["gPCs"])
+    np.testing.assert_array_equal(fetch_slot(hd, "gPCs_1").to_numpy(), hd.obsm["gPCs"][:, 1])

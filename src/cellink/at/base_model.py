@@ -23,14 +23,14 @@ def variant_matrix(data) -> np.ndarray:
     `read_sgkit_zarr` produces), neither of which `np.asarray` can cast, so both are
     materialised here rather than at each call site.
     """
-    from cellink._core import DonorData
+    from cellink._core import HiData
 
-    if not isinstance(data, anndata.AnnData | DonorData):
+    if not isinstance(data, anndata.AnnData | HiData):
         raise TypeError(
-            f"expected a DonorData or AnnData, got {type(data).__name__}. "
+            f"expected a HiData or AnnData, got {type(data).__name__}. "
             "Wrap a derived matrix in an AnnData before testing it."
         )
-    X = data.G.X if isinstance(data, DonorData) else data.X
+    X = data.G.X if isinstance(data, HiData) else data.X
     if scipy.sparse.issparse(X):
         X = X.toarray()
     elif hasattr(X, "compute"):  # dask, e.g. from read_sgkit_zarr
@@ -40,9 +40,9 @@ def variant_matrix(data) -> np.ndarray:
 
 def observation_index(data) -> pd.Index | None:
     """The observation names of the axis a variant matrix is indexed by."""
-    from cellink._core import DonorData
+    from cellink._core import HiData
 
-    if isinstance(data, DonorData):
+    if isinstance(data, HiData):
         return data.G.obs_names
     return getattr(data, "obs_names", None)
 
@@ -84,7 +84,7 @@ def fetch_raw_slot(
     obj,
     slot: str,
     *,
-    target_level: Literal["donor", "cell"] | None = None,
+    target_level: Literal["group", "cell"] | None = None,
     add_intercept: bool = False,
 ):
     """Resolve one slot's value against ``data``, returning a DataFrame with a dummy-index flag.
@@ -128,7 +128,7 @@ class BaseModel(ABC):
     slot_requirements: dict[str, Sequence[SlotRequirement]] = {}
     add_intercept_slots: list[str] = []
 
-    def __init__(self, *, data=None, target_level: Literal["donor", "cell"] | None = None, **specs) -> None:
+    def __init__(self, *, data=None, target_level: Literal["group", "cell"] | None = None, **specs) -> None:
         self.data = data
         self._specs = specs
         self.target_level = target_level

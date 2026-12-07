@@ -1,5 +1,6 @@
 import logging
 import os
+import shlex
 import shutil
 from pathlib import Path
 from typing import Any, Literal
@@ -7,13 +8,19 @@ from typing import Any, Literal
 import numpy as np
 import pandas as pd
 import polars as pl
-import yaml
 
-from cellink._core import DonorData
+from cellink._config import load_config
+from cellink._core import HiData
+from cellink._core.schema import require_genotypes
 from cellink.io import to_plink
 from cellink.tl._runner import BaseToolRunner
 
 logger = logging.getLogger(__name__)
+
+
+def _q(value) -> str:
+    """Quote one command argument (paths may contain spaces; commands run without a shell)."""
+    return shlex.quote(str(value))
 
 
 class LDSCRunner(BaseToolRunner):
@@ -37,25 +44,15 @@ class LDSCRunner(BaseToolRunner):
         ``execution_mode="singularity"``).
     """
 
-    def __init__(self, config_path: str | None = None, config_dict: dict | None = None):
+    def __init__(self, config_path: str | Path | None = "ldsc", config_dict: dict | None = None):
         required_fields = ["execution_mode", "ldsc_command", "make_annot_command", "munge_command"]
         prefix_tokens = ["--annot-file", "--out", "--bfile", "--ref-ld-chr", "--w-ld-chr", "--frqfile-chr"]
         super().__init__(config_path, config_dict, required_fields, prefix_tokens)
 
-    def _load_config(self, config_path: str | None, config_dict: dict | None) -> dict:
+    def _load_config(self, config_path: str | Path | None, config_dict: dict | None) -> dict:
         if config_dict:
             return config_dict
-        if config_path and os.path.exists(config_path):
-            with open(config_path) as f:
-                return yaml.safe_load(f)
-        return {
-            "execution_mode": "local",
-            "docker_image": "zijingliu/ldsc",
-            "singularity_image": None,
-            "ldsc_command": "ldsc.py",
-            "make_annot_command": "make_annot.py",
-            "munge_command": "munge_sumstats.py",
-        }
+        return load_config(config_path or "ldsc")
 
     @property
     def ldsc_command(self) -> str:
@@ -77,7 +74,22 @@ class LDSCRunner(BaseToolRunner):
 _ldsc_runner = None
 
 
-def configure_ldsc_runner(config_path: str | None = None, config_dict: dict | None = None) -> LDSCRunner:
+def configure_ldsc_runner(config_path: str | Path | None = "ldsc", config_dict: dict | None = None) -> LDSCRunner:
+    """
+    Configure the global LDSC runner.
+
+    Parameters
+    ----------
+    config_path : str or Path, default="ldsc"
+        Name of a config shipped with cellink (``"ldsc"`` runs locally, ``"ldsc_docker"`` and
+        ``"ldsc_singularity"`` in a container), or path to a YAML file with the keys above.
+    config_dict : dict, optional
+        Configuration dictionary; takes precedence over ``config_path``.
+
+    Returns
+    -------
+    LDSCRunner
+    """
     global _ldsc_runner
     _ldsc_runner = LDSCRunner(config_path=config_path, config_dict=config_dict)
     return _ldsc_runner
@@ -98,7 +110,7 @@ def _ensure_out_prefix_dir(out_prefix: str) -> None:
     surfaced from inside the container) if that directory doesn't exist. cellink
     builds the container command itself, so it creates the directory upfront.
     """
-    parent = os.path.dirname(os.path.abspath(out_prefix))
+    parent = os.path.dirname(os.path.abspath(os.path.expanduser(out_prefix)))
     if parent:
         os.makedirs(parent, exist_ok=True)
 
@@ -553,7 +565,7 @@ def munge_sumstats(
             a2_col=a2_col,
         )
 
-    cmd = f"{runner.munge_command} --sumstats {sumstats_file} --out {out_prefix}"
+    cmd = f"{runner.munge_command} --sumstats {_q(sumstats_file)} --out {_q(out_prefix)}"
 
     if n_samples is not None:
         cmd += f" --N {n_samples}"
@@ -585,7 +597,7 @@ def munge_sumstats(
             if value:
                 cmd += f" --{flag}"
         elif value is not None:
-            cmd += f" --{flag} {value}"
+            cmd += f" --{flag} {_q(value)}"
 
     file_paths = [sumstats_file]
     if merge_alleles:
@@ -601,16 +613,36 @@ def munge_sumstats(
         return runner._build_container_command(cmd, file_paths)
 
 
+def _ld_window_for_exported_bim(
+    bim_file: str, ld_wind_cm: float | None, ld_wind_kb: int | None, ld_wind_snp: int | None
+) -> tuple[float | None, int | None]:
+    """Use a 1000 kb window instead of a cM window when the exported .bim has no genetic map.
+
+    :func:`~cellink.io.to_plink` writes cM 0 for every variant, so a cM window would span the
+    whole chromosome. Returns the (possibly replaced) ``(ld_wind_cm, ld_wind_kb)``.
+    """
+    if ld_wind_kb is not None or ld_wind_snp is not None:
+        return ld_wind_cm, ld_wind_kb
+    cm = pd.read_csv(bim_file, sep=r"\s+", header=None, usecols=[2]).iloc[:, 0]
+    if len(cm) and (cm == 0).all():
+        logger.warning(
+            f"{bim_file} has cM 0 for every variant (no genetic map), so a cM window would cover the whole "
+            "chromosome; using ld_wind_kb=1000 instead. Pass ld_wind_kb or ld_wind_snp to choose another window."
+        )
+        return None, 1000
+    return ld_wind_cm, ld_wind_kb
+
+
 def _run_ldsc_estimate_ld_scores(
     bfile_prefix: str,
     out_prefix: str,
-    ld_wind_cm: float = 1.0,
+    ld_wind_cm: float | None = None,
     ld_wind_kb: int | None = None,
     ld_wind_snp: int | None = None,
     annot_file: str | None = None,
     thin_annot: bool = False,
     print_snps: str | None = None,
-    maf_min: float = 0.01,
+    maf_min: float | None = None,
     run: bool = True,
     runner: LDSCRunner | None = None,
     **kwargs,
@@ -621,13 +653,15 @@ def _run_ldsc_estimate_ld_scores(
 
     _ensure_out_prefix_dir(out_prefix)
 
-    cmd = f"{runner.ldsc_command} --bfile {bfile_prefix} --l2 --out {out_prefix}"
+    cmd = f"{runner.ldsc_command} --bfile {_q(bfile_prefix)} --l2 --out {_q(out_prefix)}"
 
     flags = [ld_wind_kb, ld_wind_snp, ld_wind_cm]
     non_null_flags = sum(f is not None for f in flags)
 
     if non_null_flags > 1:
         raise ValueError("Only one of ld_wind_kb, ld_wind_snp, or ld_wind_cm may be specified.")
+    if non_null_flags == 0:
+        ld_wind_cm = 1.0
 
     if ld_wind_kb is not None:
         cmd += f" --ld-wind-kb {ld_wind_kb}"
@@ -637,14 +671,14 @@ def _run_ldsc_estimate_ld_scores(
         cmd += f" --ld-wind-cm {ld_wind_cm}"
 
     if annot_file is not None:
-        cmd += f" --annot {annot_file}"
+        cmd += f" --annot {_q(annot_file)}"
         if thin_annot:
             cmd += " --thin-annot"
 
     if print_snps is not None:
-        cmd += f" --print-snps {print_snps}"
+        cmd += f" --print-snps {_q(print_snps)}"
 
-    if maf_min != 0.01:
+    if maf_min is not None:
         cmd += f" --maf {maf_min}"
 
     for flag, value in kwargs.items():
@@ -652,7 +686,7 @@ def _run_ldsc_estimate_ld_scores(
             if value:
                 cmd += f" --{flag}"
         elif value is not None:
-            cmd += f" --{flag} {value}"
+            cmd += f" --{flag} {_q(value)}"
 
     cmd += " --yes-really"
 
@@ -673,13 +707,13 @@ def _run_ldsc_estimate_ld_scores(
 def estimate_ld_scores_from_bimfile(
     bfile_prefix: str,
     out_prefix: str,
-    ld_wind_cm: float = 1.0,
+    ld_wind_cm: float | None = None,
     ld_wind_kb: int | None = None,
     ld_wind_snp: int | None = None,
     annot_file: str | None = None,
     thin_annot: bool = False,
     print_snps: str | None = None,
-    maf_min: float = 0.01,
+    maf_min: float | None = None,
     run: bool = True,
     runner: LDSCRunner | None = None,
     **kwargs,
@@ -693,8 +727,9 @@ def estimate_ld_scores_from_bimfile(
         Path to PLINK binary files (without .bed/.bim/.fam extension)
     out_prefix : str
         Prefix for output files
-    ld_wind_cm : float, default 1.0
-        LD window size in centiMorgans
+    ld_wind_cm : float, optional
+        LD window size in centiMorgans. Only one of ld_wind_cm, ld_wind_kb, or
+        ld_wind_snp can be specified; 1.0 cM is used when none is given.
     ld_wind_kb : int, optional
         LD window size in kilobases (alternative to ld_wind_cm)
     ld_wind_snp : int, optional
@@ -705,8 +740,10 @@ def estimate_ld_scores_from_bimfile(
         Thin the annot file by removing columns with <1% SNPs
     print_snps : str, optional
         File with SNP IDs to restrict LD score computation
-    maf_min : float, default 0.01
-        Minimum MAF threshold
+    maf_min : float or None, default None
+        Minimum minor allele frequency of the SNPs used for the LD scores, passed to
+        ldsc as ``--maf``. None (default) applies no MAF filter (ldsc's default, also used for
+        the published baseline-LD scores).
     run : bool, default True
         Whether to execute the command or just return it
     runner : LDSCRunner, optional
@@ -766,16 +803,16 @@ def estimate_ld_scores_from_bimfile(
     return results
 
 
-def estimate_ld_scores_from_donor_data(
-    dd: DonorData,
+def estimate_ld_scores_from_hidata(
+    hd: HiData,
     out_prefix: str = "ldscores",
-    ld_wind_cm: float = 1.0,
+    ld_wind_cm: float | None = None,
     ld_wind_kb: int | None = None,
     ld_wind_snp: int | None = None,
     annot_file: str | None = None,
     thin_annot: bool = False,
     print_snps: str | None = None,
-    maf_min: float = 0.01,
+    maf_min: float | None = None,
     cleanup_files: bool = True,
     plink_export_kwargs: dict | None = None,
     run: bool = True,
@@ -783,15 +820,15 @@ def estimate_ld_scores_from_donor_data(
     **kwargs,
 ) -> dict[str, Any]:
     """
-    Estimate LD scores from DonorData object
+    Estimate LD scores from HiData object
 
-    This convenience function exports genotype data from DonorData to PLINK format,
+    This convenience function exports genotype data from HiData to PLINK format,
     then computes LD scores.
 
     Parameters
     ----------
-    dd : DonorData
-        DonorData object containing genotype information
+    hd : HiData
+        HiData object containing genotype information
     out_prefix : str, default "ldscores"
         Prefix for output files (also used for temporary PLINK files)
     cleanup_files : bool, default True
@@ -805,10 +842,16 @@ def estimate_ld_scores_from_donor_data(
     dict
         Results dictionary (same as estimate_ld_scores_from_bimfile)
 
+    Notes
+    -----
+    The exported .bim has no genetic map (cM 0 for every variant), so a cM window
+    would span the whole chromosome. Unless ``ld_wind_kb`` or ``ld_wind_snp`` is
+    given, a 1000 kb window is used instead and a warning is logged.
+
     Examples
     --------
-    >>> result = estimate_ld_scores_from_donor_data(
-    ...     dd=my_donor_data, out_prefix="my_ldscores", annot_file="immune_genes.annot.gz", ld_wind_cm=1.0
+    >>> result = estimate_ld_scores_from_hidata(
+    ...     hd=hd, out_prefix="my_ldscores", annot_file="immune_genes.annot.gz", ld_wind_kb=1000
     ... )
     """
     if runner is None:
@@ -818,7 +861,8 @@ def estimate_ld_scores_from_donor_data(
         plink_export_kwargs = {}
 
     logger.info("Exporting genotype data to PLINK format for LD score estimation")
-    to_plink(dd.G, out_prefix, **plink_export_kwargs)
+    to_plink(require_genotypes(hd), out_prefix, **plink_export_kwargs)
+    ld_wind_cm, ld_wind_kb = _ld_window_for_exported_bim(f"{out_prefix}.bim", ld_wind_cm, ld_wind_kb, ld_wind_snp)
 
     results = estimate_ld_scores_from_bimfile(
         bfile_prefix=out_prefix,
@@ -986,7 +1030,7 @@ def _run_ldsc_heritability(
             )
         ref_ld_flag, w_ld_flag, frqfile_flag = "--ref-ld", "--w-ld", "--frqfile"
 
-    cmd = f"{runner.ldsc_command} --h2 {sumstats_file} {ref_ld_flag} {ref_ld_chr} {w_ld_flag} {w_ld_chr} --out {out_prefix}"
+    cmd = f"{runner.ldsc_command} --h2 {_q(sumstats_file)} {ref_ld_flag} {_q(ref_ld_chr)} {w_ld_flag} {_q(w_ld_chr)} --out {_q(out_prefix)}"
 
     if overlap_annot:
         cmd += " --overlap-annot"
@@ -994,7 +1038,7 @@ def _run_ldsc_heritability(
             logger.warning(f"--overlap-annot requires {frqfile_flag}")
 
     if frqfile_chr is not None:
-        cmd += f" {frqfile_flag} {frqfile_chr}"
+        cmd += f" {frqfile_flag} {_q(frqfile_chr)}"
 
     if not_m_5_50:
         cmd += " --not-M-5-50"
@@ -1022,7 +1066,7 @@ def _run_ldsc_heritability(
             if value:
                 cmd += f" --{flag}"
         elif value is not None:
-            cmd += f" --{flag} {value}"
+            cmd += f" --{flag} {_q(value)}"
 
     file_paths = [sumstats_file, ref_ld_chr, w_ld_chr]
     if frqfile_chr:
@@ -1188,9 +1232,7 @@ def _run_ldsc_genetic_correlation(
     _ensure_out_prefix_dir(out_prefix)
 
     sumstats_str = ",".join(sumstats_files)
-    cmd = (
-        f"{runner.ldsc_command} --rg {sumstats_str} --ref-ld-chr {ref_ld_chr} --w-ld-chr {w_ld_chr} --out {out_prefix}"
-    )
+    cmd = f"{runner.ldsc_command} --rg {_q(sumstats_str)} --ref-ld-chr {_q(ref_ld_chr)} --w-ld-chr {_q(w_ld_chr)} --out {_q(out_prefix)}"
 
     if overlap_annot:
         cmd += " --overlap-annot"
@@ -1198,7 +1240,7 @@ def _run_ldsc_genetic_correlation(
             logger.warning("--overlap-annot requires --frqfile-chr")
 
     if frqfile_chr is not None:
-        cmd += f" --frqfile-chr {frqfile_chr}"
+        cmd += f" --frqfile-chr {_q(frqfile_chr)}"
 
     if not_m_5_50:
         cmd += " --not-M-5-50"
@@ -1233,7 +1275,7 @@ def _run_ldsc_genetic_correlation(
             if value:
                 cmd += f" --{flag}"
         elif value is not None:
-            cmd += f" --{flag} {value}"
+            cmd += f" --{flag} {_q(value)}"
 
     file_paths = sumstats_files + [ref_ld_chr, w_ld_chr]
     if frqfile_chr:
@@ -1393,19 +1435,19 @@ def _run_ldsc_make_annot(
 
     _ensure_out_prefix_dir(annot_file)
 
-    cmd = f"{runner.make_annot_command} --bimfile {bimfile} --annot-file {annot_file}"
+    cmd = f"{runner.make_annot_command} --bimfile {_q(bimfile)} --annot-file {_q(annot_file)}"
 
     if gene_set_file is not None:
-        cmd += f" --gene-set-file {gene_set_file}"
+        cmd += f" --gene-set-file {_q(gene_set_file)}"
 
         if gene_coord_file is not None:
-            cmd += f" --gene-coord-file {gene_coord_file}"
+            cmd += f" --gene-coord-file {_q(gene_coord_file)}"
 
         if windowsize is not None:
             cmd += f" --windowsize {windowsize}"
 
     if bed_file is not None:
-        cmd += f" --bed-file {bed_file}"
+        cmd += f" --bed-file {_q(bed_file)}"
 
         if nomerge:
             cmd += " --nomerge"
@@ -1415,7 +1457,7 @@ def _run_ldsc_make_annot(
             if value:
                 cmd += f" --{flag}"
         elif value is not None:
-            cmd += f" --{flag} {value}"
+            cmd += f" --{flag} {_q(value)}"
 
     file_paths = [bimfile]
     if gene_set_file:
@@ -1636,8 +1678,8 @@ def make_annot_from_bimfile(
     return results
 
 
-def make_annot_from_donor_data(
-    dd: DonorData,
+def make_annot_from_hidata(
+    hd: HiData,
     annot_file: str,
     gene_set_file: str | None = None,
     bed_file: str | None = None,
@@ -1654,7 +1696,7 @@ def make_annot_from_donor_data(
     **kwargs,
 ) -> dict[str, Any]:
     """
-    Create a binary or continuous S-LDSC annotation file from a DonorData object.
+    Create a binary or continuous S-LDSC annotation file from a HiData object.
 
     Exports genotype data to PLINK format, then delegates to
     :func:`make_annot_from_bimfile`. Pass ``scores`` for continuous mode or
@@ -1662,8 +1704,8 @@ def make_annot_from_donor_data(
 
     Parameters
     ----------
-    dd : DonorData
-        DonorData object containing genotype information.
+    hd : HiData
+        HiData object containing genotype information.
     annot_file : str
         Output annotation file. Should end in ``.annot.gz``.
     gene_set_file : str, optional
@@ -1703,8 +1745,8 @@ def make_annot_from_donor_data(
     --------
     Binary annotation:
 
-    >>> make_annot_from_donor_data(
-    ...     dd=my_donor_data,
+    >>> make_annot_from_hidata(
+    ...     hd=hd,
     ...     annot_file="CD8_Naive.annot.gz",
     ...     gene_set_file="CD8_Naive.GeneSet",
     ...     gene_coord_file="gene_coords.txt",
@@ -1712,8 +1754,8 @@ def make_annot_from_donor_data(
 
     Continuous annotation:
 
-    >>> make_annot_from_donor_data(
-    ...     dd=my_donor_data,
+    >>> make_annot_from_hidata(
+    ...     hd=hd,
     ...     annot_file="CD8_Naive.annot.gz",
     ...     scores=specificity_df["CD8 Naive"],
     ...     gene_coord_file="gene_coords.txt",
@@ -1722,7 +1764,7 @@ def make_annot_from_donor_data(
     if plink_export_kwargs is None:
         plink_export_kwargs = {}
     logger.info("Exporting genotype data to PLINK format for annotation creation")
-    to_plink(dd.G, out_prefix, **plink_export_kwargs)
+    to_plink(require_genotypes(hd), out_prefix, **plink_export_kwargs)
     bimfile = f"{out_prefix}.bim"
 
     results = make_annot_from_bimfile(
@@ -1776,12 +1818,12 @@ def compute_ld_scores_with_annotations_from_bimfile(
     bfile_prefix: str,
     annot_file: str,
     out_prefix: str,
-    ld_wind_cm: float = 1.0,
+    ld_wind_cm: float | None = None,
     ld_wind_kb: int | None = None,
     ld_wind_snp: int | None = None,
     print_snps: str | None = None,
     thin_annot: bool = False,
-    maf_min: float = 0.01,
+    maf_min: float | None = None,
     yes_really: bool = True,
     run: bool = True,
     runner: LDSCRunner | None = None,
@@ -1803,7 +1845,7 @@ def compute_ld_scores_with_annotations_from_bimfile(
         Typically from 1000 Genomes reference panel, e.g.,
         "1000G_EUR_Phase3_plink/1000G.EUR.QC.22"
     annot_file : str
-        Path to the annotation file created by make_annot_from_donor_data()
+        Path to the annotation file created by make_annot_from_hidata()
         or make_annot_from_bimfile(). Should end in .annot.gz
         Example: "CD8_Naive.22.annot.gz"
     out_prefix : str
@@ -1812,9 +1854,9 @@ def compute_ld_scores_with_annotations_from_bimfile(
         - {out_prefix}.l2.M (number of SNPs)
         - {out_prefix}.l2.M_5_50 (number of common SNPs)
         - {out_prefix}.log (log file)
-    ld_wind_cm : float, default 1.0
+    ld_wind_cm : float, optional
         LD window size in centiMorgans. Only one of ld_wind_cm, ld_wind_kb,
-        or ld_wind_snp can be specified.
+        or ld_wind_snp can be specified; 1.0 cM is used when none is given.
     ld_wind_kb : int, optional
         LD window size in kilobases (alternative to ld_wind_cm)
     ld_wind_snp : int, optional
@@ -1827,9 +1869,11 @@ def compute_ld_scores_with_annotations_from_bimfile(
     thin_annot : bool, default False
         Assume annotation files only have annotations (no SNP, CM, CHR, BP columns).
         Should typically be False for annotations created by make_annot_from_bimfile /
-        make_annot_from_donor_data, which write the full CHR/BP/SNP/CM/ANNOT format.
-    maf_min : float, default 0.01
-        Minimum minor allele frequency threshold
+        make_annot_from_hidata, which write the full CHR/BP/SNP/CM/ANNOT format.
+    maf_min : float or None, default None
+        Minimum minor allele frequency of the SNPs used for the LD scores, passed to
+        ldsc as ``--maf``. None (default) applies no MAF filter (ldsc's default, also used for
+        the published baseline-LD scores).
     yes_really : bool, default True
         Required flag for computing whole-chromosome LD scores
     run : bool, default True
@@ -1876,7 +1920,7 @@ def compute_ld_scores_with_annotations_from_bimfile(
     -----
     - This function is specifically for cell-type-specific analysis workflow
     - Should be run separately for each chromosome (1-22)
-    - The annotation file should be created first using make_annot_from_donor_data()
+    - The annotation file should be created first using make_annot_from_hidata()
       or make_annot_from_bimfile()
     - print_snps is typically used to restrict to HapMap3 SNPs for better
       matching with standard reference LD scores
@@ -1885,20 +1929,22 @@ def compute_ld_scores_with_annotations_from_bimfile(
 
     See Also
     --------
-    compute_ld_scores_with_annotations_from_donor_data : Compute from DonorData
-    make_annot_from_donor_data : Create annotations from DonorData
+    compute_ld_scores_with_annotations_from_hidata : Compute from HiData
+    make_annot_from_hidata : Create annotations from HiData
     estimate_celltype_specific_heritability : Run cell-type-specific analysis
     """
     if runner is None:
         runner = get_ldsc_runner()
 
-    cmd = f"{runner.ldsc_command} --l2 --bfile {bfile_prefix} --annot {annot_file} --out {out_prefix}"
+    cmd = f"{runner.ldsc_command} --l2 --bfile {_q(bfile_prefix)} --annot {_q(annot_file)} --out {_q(out_prefix)}"
 
     flags = [ld_wind_kb, ld_wind_snp, ld_wind_cm]
     non_null_flags = sum(f is not None for f in flags)
 
     if non_null_flags > 1:
         raise ValueError("Only one of ld_wind_kb, ld_wind_snp, or ld_wind_cm may be specified.")
+    if non_null_flags == 0:
+        ld_wind_cm = 1.0
 
     if ld_wind_kb is not None:
         cmd += f" --ld-wind-kb {ld_wind_kb}"
@@ -1911,9 +1957,9 @@ def compute_ld_scores_with_annotations_from_bimfile(
         cmd += " --thin-annot"
 
     if print_snps is not None:
-        cmd += f" --print-snps {print_snps}"
+        cmd += f" --print-snps {_q(print_snps)}"
 
-    if maf_min != 0.01:
+    if maf_min is not None:
         cmd += f" --maf {maf_min}"
 
     if yes_really:
@@ -1924,7 +1970,7 @@ def compute_ld_scores_with_annotations_from_bimfile(
             if value:
                 cmd += f" --{flag}"
         elif value is not None:
-            cmd += f" --{flag} {value}"
+            cmd += f" --{flag} {_q(value)}"
 
     file_paths = [f"{bfile_prefix}.bed", f"{bfile_prefix}.bim", f"{bfile_prefix}.fam", annot_file]
     if print_snps:
@@ -1953,16 +1999,16 @@ def compute_ld_scores_with_annotations_from_bimfile(
         return {"command": runner._build_container_command(cmd, file_paths)}
 
 
-def compute_ld_scores_with_annotations_from_donor_data(
-    dd: DonorData,
+def compute_ld_scores_with_annotations_from_hidata(
+    hd: HiData,
     annot_file: str,
     out_prefix: str = "ldscores_annot",
-    ld_wind_cm: float = 1.0,
+    ld_wind_cm: float | None = None,
     ld_wind_kb: int | None = None,
     ld_wind_snp: int | None = None,
     print_snps: str | None = None,
     thin_annot: bool = False,
-    maf_min: float = 0.01,
+    maf_min: float | None = None,
     yes_really: bool = True,
     cleanup_files: bool = True,
     plink_export_kwargs: dict | None = None,
@@ -1971,19 +2017,19 @@ def compute_ld_scores_with_annotations_from_donor_data(
     **kwargs,
 ) -> dict[str, Any]:
     """
-    Compute LD scores with cell-type-specific annotations from DonorData object
+    Compute LD scores with cell-type-specific annotations from HiData object
 
-    This convenience function exports genotype data from DonorData to PLINK format,
+    This convenience function exports genotype data from HiData to PLINK format,
     then computes LD scores with cell-type-specific annotations. This is useful when
     you want to compute LD scores from your own genotype data rather than using a
     reference panel like 1000 Genomes.
 
     Parameters
     ----------
-    dd : DonorData
-        DonorData object containing genotype information
+    hd : HiData
+        HiData object containing genotype information
     annot_file : str
-        Path to the annotation file created by make_annot_from_donor_data()
+        Path to the annotation file created by make_annot_from_hidata()
         or make_annot_from_bimfile(). Should end in .annot.gz
         Example: "CD8_Naive.annot.gz"
     out_prefix : str, default "ldscores_annot"
@@ -1993,9 +2039,11 @@ def compute_ld_scores_with_annotations_from_donor_data(
         - {out_prefix}.l2.M (number of SNPs)
         - {out_prefix}.l2.M_5_50 (number of common SNPs)
         - {out_prefix}.log (log file)
-    ld_wind_cm : float, default 1.0
+    ld_wind_cm : float, optional
         LD window size in centiMorgans. Only one of ld_wind_cm, ld_wind_kb,
-        or ld_wind_snp can be specified.
+        or ld_wind_snp can be specified. The exported .bim has no genetic map
+        (cM 0 for every variant), so unless ld_wind_kb or ld_wind_snp is given,
+        a 1000 kb window is used instead and a warning is logged.
     ld_wind_kb : int, optional
         LD window size in kilobases (alternative to ld_wind_cm)
     ld_wind_snp : int, optional
@@ -2006,9 +2054,11 @@ def compute_ld_scores_with_annotations_from_donor_data(
     thin_annot : bool, default False
         Assume annotation files only have annotations (no SNP, CM, CHR, BP columns).
         Should typically be False for annotations created by make_annot_from_bimfile /
-        make_annot_from_donor_data, which write the full CHR/BP/SNP/CM/ANNOT format.
-    maf_min : float, default 0.01
-        Minimum minor allele frequency threshold
+        make_annot_from_hidata, which write the full CHR/BP/SNP/CM/ANNOT format.
+    maf_min : float or None, default None
+        Minimum minor allele frequency of the SNPs used for the LD scores, passed to
+        ldsc as ``--maf``. None (default) applies no MAF filter (ldsc's default, also used for
+        the published baseline-LD scores).
     yes_really : bool, default True
         Required flag for computing whole-chromosome LD scores
     cleanup_files : bool, default True
@@ -2034,17 +2084,17 @@ def compute_ld_scores_with_annotations_from_donor_data(
     Examples
     --------
     Basic usage:
-    >>> result = compute_ld_scores_with_annotations_from_donor_data(
-    ...     dd=my_donor_data,
+    >>> result = compute_ld_scores_with_annotations_from_hidata(
+    ...     hd=hd,
     ...     annot_file="CD8_Naive.annot.gz",
     ...     out_prefix="CD8_Naive_ldscores",
     ...     print_snps="hapmap3_snps.txt",
     ... )
 
     Complete workflow for cell-type analysis:
-    >>> # 1. Create annotation from DonorData
-    >>> annot_result = make_annot_from_donor_data(
-    ...     dd=my_donor_data,
+    >>> # 1. Create annotation from HiData
+    >>> annot_result = make_annot_from_hidata(
+    ...     hd=hd,
     ...     annot_file="CD8_Naive.annot.gz",
     ...     gene_set_file="CD8_Naive.GeneSet",
     ...     gene_coord_file="gene_coords.txt",
@@ -2052,26 +2102,26 @@ def compute_ld_scores_with_annotations_from_donor_data(
     ... )
 
     >>> # 2. Compute LD scores with annotations
-    >>> ldsc_result = compute_ld_scores_with_annotations_from_donor_data(
-    ...     dd=my_donor_data, annot_file="CD8_Naive.annot.gz", out_prefix="CD8_Naive_ldscores"
+    >>> ldsc_result = compute_ld_scores_with_annotations_from_hidata(
+    ...     hd=hd, annot_file="CD8_Naive.annot.gz", out_prefix="CD8_Naive_ldscores"
     ... )
 
     Keep temporary PLINK files:
-    >>> result = compute_ld_scores_with_annotations_from_donor_data(
-    ...     dd=my_donor_data, annot_file="immune_genes.annot.gz", out_prefix="my_ldscores", cleanup_files=False
+    >>> result = compute_ld_scores_with_annotations_from_hidata(
+    ...     hd=hd, annot_file="immune_genes.annot.gz", out_prefix="my_ldscores", cleanup_files=False
     ... )
 
     Just generate command:
-    >>> result = compute_ld_scores_with_annotations_from_donor_data(
-    ...     dd=my_donor_data, annot_file="CD8_Naive.annot.gz", out_prefix="CD8_Naive_ldscores", run=False
+    >>> result = compute_ld_scores_with_annotations_from_hidata(
+    ...     hd=hd, annot_file="CD8_Naive.annot.gz", out_prefix="CD8_Naive_ldscores", run=False
     ... )
     >>> print(result["command"])
 
     Notes
     -----
-    - This function exports dd.G to PLINK format, computes LD scores with annotations,
+    - This function exports hd.G to PLINK format, computes LD scores with annotations,
       then optionally cleans up the temporary PLINK files
-    - The annotation file must match the SNPs in the DonorData object
+    - The annotation file must match the SNPs in the HiData object
     - Typically used when you have your own genotype data and want to compute
       custom LD scores rather than using pre-computed reference LD scores
     - For standard cell-type-specific heritability analysis, it's more common to use
@@ -2082,7 +2132,7 @@ def compute_ld_scores_with_annotations_from_donor_data(
     See Also
     --------
     compute_ld_scores_with_annotations_from_bimfile : Compute from existing PLINK files
-    make_annot_from_donor_data : Create annotations from DonorData
+    make_annot_from_hidata : Create annotations from HiData
     estimate_celltype_specific_heritability : Run cell-type-specific analysis
     """
     if runner is None:
@@ -2092,7 +2142,8 @@ def compute_ld_scores_with_annotations_from_donor_data(
         plink_export_kwargs = {}
 
     logger.info("Exporting genotype data to PLINK format for LD score computation")
-    to_plink(dd.G, out_prefix, **plink_export_kwargs)
+    to_plink(require_genotypes(hd), out_prefix, **plink_export_kwargs)
+    ld_wind_cm, ld_wind_kb = _ld_window_for_exported_bim(f"{out_prefix}.bim", ld_wind_cm, ld_wind_kb, ld_wind_snp)
 
     results = compute_ld_scores_with_annotations_from_bimfile(
         bfile_prefix=out_prefix,
@@ -2153,16 +2204,20 @@ def estimate_celltype_specific_heritability(
         Prefix for regression weights (with @, e.g., "weights_hm3_no_hla/weights.").
         These are standard weights files from the LDSC resources.
     ref_ld_chr_cts : str
-        Path to control file listing cell-type-specific LD score prefixes.
-        This file should have two tab-separated columns per line:
-        - Cell type name
-        - Prefix for that cell type's LD scores (with @ for chromosome)
+        Path to the ``.ldcts`` file: one line per cell type with two tab-separated
+        columns, the cell type name and a comma-separated list of LD score prefixes.
+        The first prefix is the cell type annotation, whose coefficient is reported;
+        the second is the control annotation of all genes the cell type genes were
+        chosen from (same window), as in LDSC-SEG (Finucane et al. 2018). Without the
+        control, the coefficient also captures the enrichment of heritability near
+        genes in general that baseline-LD does not model. A warning is logged for
+        lines without a control.
 
         Example file content:
         ```
-        CD8_Naive    cts_ldscores/CD8_Naive.
-        CD4_Memory   cts_ldscores/CD4_Memory.
-        B_cells      cts_ldscores/B_cells.
+        CD8_Naive    cts_ldscores/CD8_Naive.,cts_ldscores/Control.
+        CD4_Memory   cts_ldscores/CD4_Memory.,cts_ldscores/Control.
+        B_cells      cts_ldscores/B_cells.,cts_ldscores/Control.
         ```
 
         LDSC will look for files like:
@@ -2173,7 +2228,7 @@ def estimate_celltype_specific_heritability(
         - {out_prefix}.cell_type_results.txt (main results)
         - {out_prefix}.log (log file)
     print_all_cts : bool, default False
-        Print results for all cell types (not just significant ones)
+        Also report the coefficients of the other prefixes on each line (e.g. the control).
     run : bool, default True
         Whether to execute the command or just return it
     runner : LDSCRunner, optional
@@ -2212,8 +2267,8 @@ def estimate_celltype_specific_heritability(
     >>> # 1. Prepare annotations for each cell type and chromosome
     >>> for cell_type in ["CD8_Naive", "CD4_Memory"]:
     ...     for chrom in range(1, 23):
-    ...         make_annot_from_donor_data(
-    ...             dd=dd_chr,
+    ...         make_annot_from_hidata(
+    ...             hd=hd_chr,
     ...             annot_file=f"annots/{cell_type}.{chrom}.annot.gz",
     ...             gene_set_file=f"genesets/{cell_type}.GeneSet",
     ...             gene_coord_file="gene_coords.txt",
@@ -2256,7 +2311,7 @@ def estimate_celltype_specific_heritability(
     See Also
     --------
     compute_ld_scores_with_annotations : Compute LD scores with annotations
-    make_annot_from_donor_data : Create cell-type-specific annotations
+    make_annot_from_hidata : Create cell-type-specific annotations
     munge_sumstats : Prepare GWAS summary statistics
     """
     if runner is None:
@@ -2270,13 +2325,22 @@ def estimate_celltype_specific_heritability(
         raise ValueError("w_ld_chr is required")
     if not ref_ld_chr_cts:
         raise ValueError("ref_ld_chr_cts is required")
+    if os.path.isfile(os.path.expanduser(ref_ld_chr_cts)):
+        with open(os.path.expanduser(ref_ld_chr_cts)) as f:
+            no_control = [line.split()[0] for line in f if line.strip() and "," not in line.split()[-1]]
+        if no_control:
+            logger.warning(
+                f"{ref_ld_chr_cts}: {len(no_control)} line(s) list a single LD score prefix "
+                f"(e.g. {no_control[:3]}), without the all-genes control annotation of LDSC-SEG; "
+                "their coefficients also capture the enrichment of heritability near genes in general."
+            )
 
     cmd = (
-        f"{runner.ldsc_command} --h2-cts {sumstats_file} "
-        f"--ref-ld-chr {ref_ld_chr} "
-        f"--w-ld-chr {w_ld_chr} "
-        f"--ref-ld-chr-cts {ref_ld_chr_cts} "
-        f"--out {out_prefix}"
+        f"{runner.ldsc_command} --h2-cts {_q(sumstats_file)} "
+        f"--ref-ld-chr {_q(ref_ld_chr)} "
+        f"--w-ld-chr {_q(w_ld_chr)} "
+        f"--ref-ld-chr-cts {_q(ref_ld_chr_cts)} "
+        f"--out {_q(out_prefix)}"
     )
 
     if print_all_cts:
@@ -2287,7 +2351,7 @@ def estimate_celltype_specific_heritability(
             if value:
                 cmd += f" --{flag}"
         elif value is not None:
-            cmd += f" --{flag} {value}"
+            cmd += f" --{flag} {_q(value)}"
 
     file_paths = [sumstats_file, ref_ld_chr, w_ld_chr, ref_ld_chr_cts]
 
