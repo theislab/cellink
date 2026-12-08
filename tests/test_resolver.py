@@ -212,13 +212,10 @@ def test_skat_hidata_defaults_to_group_level():
     from cellink.at.skat import Skat
 
     rng = np.random.default_rng(7)
-    snp_cols = [f"snp{i}" for i in range(5)]
     hd = HiData(G=sim_gdata(), C=sim_adata(), group_id="donor_id")
     hd.G.obs["pheno"] = rng.standard_normal(hd.G.n_obs)
-    hd.G.obs[snp_cols] = rng.integers(0, 3, size=(hd.G.n_obs, 5)).astype(float)
 
-    skat = Skat(min_threshold=1)
-    pv = skat.run_test(data=hd, Y="pheno", X=" + ".join(snp_cols))
+    pv = Skat(min_threshold=1).run_test(Y="pheno", data=hd)  # variants are hd.G.X, no target_level
     assert np.isfinite(pv)
 
 
