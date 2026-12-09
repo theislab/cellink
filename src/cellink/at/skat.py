@@ -10,7 +10,7 @@ import scipy.stats as st
 
 from cellink._core import HiData
 from cellink.at._chi2_mixture import chi2_mixture_sf
-from cellink.at.base_model import Missing, align_to_index, resolve_slots, to_numpy, variant_matrix, variant_rows
+from cellink.at.base_model import Missing, align_to_index, dense_variant_matrix, resolve_slots, to_numpy, variant_rows
 from cellink.at.utils import (
     ensure_float64_array,
     xgower_factor_,
@@ -191,7 +191,7 @@ class Skat:
         F_arr = np.ones((Y_arr.shape[0], 1)) if F is None else to_numpy(slots["F"])
         F_arr = ensure_float64_array(F_arr)
 
-        X_arr = variant_matrix(data)
+        X_arr = dense_variant_matrix(data)
         rows, row_index = variant_rows(data, target_level)
         if rows is not None:
             if pd.Index(rows).has_duplicates:
@@ -228,6 +228,9 @@ class Skat:
         float
             p-value of the SKAT test
         """
+        # count the minor allele, so the MAC threshold, the collapsed burden and the
+        # Beta(MAF) weights don't depend on which allele the dosage happens to count
+        X = np.where(X.mean(0) > 1.0, 2.0 - X, X)
         Ilow = X.sum(0) < self.min_threshold
 
         if (~Ilow).sum() == 0:

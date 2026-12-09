@@ -21,17 +21,32 @@ and this project adheres to [Semantic Versioning][].
   phenotype, covariates or environments. The default, `missing="raise"`, raises an error that says how many rows of
   each input are missing.
 - `block_size` in `at.GWAS` (default 10,000): `test_association` reads and tests the variants in blocks of this size.
+- Formulas in `at.get_model_matrix` (and so `GWAS`, `Skat`, `StructLMM`) accept a whole `obsm` table such as `gPCs`,
+  which becomes one term per column, and variables inside stateful transforms such as `scale(age)` or
+  `bs(age, df=3)`, which formulaic doesn't list as required. A name that isn't found gets a hint: use backticks for
+  names such as `HLA-A`, `group_mean(x)` for a cell-level variable at the group level, `crepeat(x)` for a group-level
+  variable at the cell or subgroup level.
 
 ### Changed
 
 - `at.GWAS`, `at.Skat` and `at.StructLMM` take only a `HiData` or an `AnnData` (`data=`); phenotype, covariates and
   environments are formula strings resolved against it, and the variants are `data.G.X` (`HiData`) or `data.X`
   (`AnnData`). Arrays are no longer accepted.
+- At each `target_level` of a `HiData`, `at.get_model_matrix` reads plain variables from the table of that level
+  (`hd.G`, `hd.C` or `hd.S`) and the variables inside `group_mean(...)` or `crepeat(...)` from the other table. A
+  column in both `hd.G.obs` and `hd.C.obs`, as `hd.aggregate(..., add_to_obs=True)` creates, no longer raises an
+  error.
 - Variants are matched to the fitted rows by name, so the object passed to `test_association` or
   `interaction_test` may hold more rows than the model was fitted on.
 - `Skat` and `StructLMM` p-values no longer need `chiscore` (conda only): they come from Imhof's integral, compiled
   with numba, and below 1e-8 from a saddlepoint approximation. Davies' method in `chiscore` returned p-values more
   than 1e10 times too small below 1e-8, and up to 0.12 off above 0.5. `numba` is now a declared dependency.
+
+### Fixed
+
+- `Skat` counts the minor allele of each variant before applying the minor allele count threshold, the collapsed
+  burden and the Beta(MAF; 1, 25) weights. Before, it used the frequency of the counted allele, so a variant whose
+  counted allele was the common one got a weight near 0, and recoding a variant as `2 - x` changed the p-value.
 
 ### Removed
 

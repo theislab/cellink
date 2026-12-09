@@ -9,7 +9,15 @@ from tqdm import tqdm
 
 from cellink._core import HiData
 from cellink.at._chi2_mixture import chi2_mixture_sf
-from cellink.at.base_model import Level, Missing, align_to_index, resolve_slots, to_numpy, variant_matrix, variant_rows
+from cellink.at.base_model import (
+    Level,
+    Missing,
+    align_to_index,
+    dense_variant_matrix,
+    resolve_slots,
+    to_numpy,
+    variant_rows,
+)
 from cellink.at.utils import compute_eigenvals, ensure_float64_array
 
 if TYPE_CHECKING:
@@ -93,7 +101,7 @@ class StructLMM:
 
     def _variants(self, data: HiData | anndata.AnnData) -> np.ndarray:
         """Pull the variant matrix out of `data`, aligned with the rows of `y`."""
-        G = variant_matrix(data)
+        G = dense_variant_matrix(data)
         rows, row_index = variant_rows(data, self._target_level)
         if rows is not None:
             G = G[rows]
