@@ -103,6 +103,9 @@ variants" describes both.
 - `multiallelic` in `io.from_sgkit_dataset`, `io.read_sgkit_zarr` and `io.stream_pgen_to_zarr`, and `--multiallelic`
   in `cellink-pgen`: records with several ALT alleles are split into one biallelic record per ALT allele
   (`"split"`, the default), dropped with a warning (`"drop"`) or rejected (`"error"`).
+- `docs/tutorials/data/variant_annotation/variants_vep_annotated_reduced.txt.gz`: the VEP 112 annotations of the
+  burden testing tutorial's variants, reduced to the columns the tutorial uses, so the tutorial runs without the full
+  annotation file.
 
 ### Changed
 
@@ -132,6 +135,14 @@ variants" describes both.
 - With `X_field="GP"`, a call without genotype probabilities is `nan`. Before, the most likely genotype made it 0.
 - An `X_field` whose data the dataset does not hold raises a `ValueError` naming it. Before, a warning was followed
   by an unrelated AnnData error.
+- `tl.add_vep_annos_to_gdata` converts numeric annotation columns such as `CADD_RAW` to float on pandas 3. pandas 3
+  reads text columns as the `str` dtype instead of `object`, so they stayed text and `run_burden_test` failed with
+  `TypeError: can't multiply sequence by non-int of type 'float'`.
+- `tl.add_vep_annos_to_gdata` keeps the row and column order of the VEP file. Before, the order changed between
+  Python processes.
+- `tl.add_vep_annos_to_gdata` reads gzipped VEP files (`.gz`).
+- The burden testing tutorial no longer adds random noise to the expression before `gaussianize`, so it gives the same
+  results on every run. `gaussianize` gives tied values one shared value.
 
 ### Deprecated
 
