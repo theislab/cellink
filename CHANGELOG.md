@@ -46,8 +46,13 @@ and this project adheres to [Semantic Versioning][].
   (Apache License 2.0; Lippert, Horta, Stegle, Casale), instead of `limix-core`. It fits one trait, profiles the
   noise variance and searches the variance ratio on a grid before refining, so it does not stop early or in the
   worse of two REML minima, as `limix-core`'s optimizer sometimes did. A StructLMM variant takes 1.3 / 2.1 / 5.8 ms
-  instead of 8.3 / 8.9 / 14.5 ms at n = 1,000 / 5,000 / 20,000. `_skat_test(..., return_info=True)` returns a dict
-  with the variances `s2r` and `s2n` and the REML value `LML`, instead of `limix-core`'s optimizer output.
+  instead of 8.3 / 8.9 / 14.5 ms at n = 1,000 / 5,000 / 20,000.
+- `_skat_test(..., return_info=True)` and `StructLMM.info_opt` give a dict with the variances `s2r` and `s2n` and
+  the REML value `LML`, instead of `limix-core`'s `(converged, optimizer info)` tuple.
+- In `StructLMM.interaction_test`, a variant that is constant or collinear with the covariates gets p = NaN with a
+  warning; before, `limix-core` raised a `LinAlgError` and stopped the scan. Linearly dependent covariates raise
+  `CollinearCovariatesError` (a `ValueError`) when the `StructLMM` is created. A phenotype that is constant or fully
+  explained by the covariates still gives p = 1, now with a warning, in `StructLMM` and `Skat`.
 
 ### Fixed
 

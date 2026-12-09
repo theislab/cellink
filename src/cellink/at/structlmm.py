@@ -1,12 +1,20 @@
 from __future__ import annotations
 
+import warnings
+
 import anndata
 import numpy as np
 from tqdm import tqdm
 
 from cellink._core import HiData
 from cellink.at._chi2_mixture import chi2_mixture_sf
-from cellink.at._null_model import NullModel2KronSumLR, svd_reduce
+from cellink.at._null_model import (
+    CollinearCovariatesError,
+    ConstantPhenotypeError,
+    NullModel2KronSumLR,
+    qr_full_rank,
+    svd_reduce,
+)
 from cellink.at.base_model import (
     Level,
     Missing,
@@ -89,6 +97,7 @@ class StructLMM:
         self.y = y
         self.E = E
         self.F = F
+        qr_full_rank(F)  # reject linearly dependent covariates here, not once per variant
         # SVD of E, shared by the null models of all variants
         self._E_svd = svd_reduce(E)
 
@@ -115,6 +124,10 @@ class StructLMM:
         per subgroup or cell and the variants one row per donor, each donor's genotype
         is copied to that donor's rows. Every variant gets its own exact score test,
         with the null model refitted with the variant's main effect.
+
+        A variant that is constant or collinear with the covariates gets p = NaN, with a
+        warning. A phenotype that is constant or fully explained by the covariates gives
+        p = 1, with a warning.
 
         Parameters
         ----------
@@ -143,7 +156,16 @@ class StructLMM:
         g = ensure_float64_array(g)
 
         # fit exact null model, with the variant's main effect
-        null = NullModel2KronSumLR(self.y, np.concatenate([self.F, g], 1), US=self._E_svd)
+        try:
+            null = NullModel2KronSumLR(self.y, np.concatenate([self.F, g], 1), US=self._E_svd)
+        except CollinearCovariatesError:
+            # F itself was checked in __init__, so the variant is constant or equals a covariate
+            warnings.warn("Variants that are constant or collinear with the covariates get p = NaN.", stacklevel=2)
+            return np.nan
+        except ConstantPhenotypeError:
+            # P y = 0, so the score is 0 and p = 1, as limix-core gave
+            warnings.warn("The phenotype is constant or fully explained by the covariates; p = 1.", stacklevel=2)
+            return 1.0
         self.info_opt = null.info
 
         # make interaction test

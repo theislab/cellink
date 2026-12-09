@@ -35,8 +35,7 @@ jobs:
         run: pip install uv
 
       - name: Install cellink and notebook dependencies
-        # limix-core (pulled in by the `at` extra) imports pkg_resources and six without declaring them.
-        run: uv pip install --system ".[at,pgen,datasets]" "setuptools<82" six nbconvert ipykernel
+        run: uv pip install --system ".[at,pgen,datasets]" nbconvert ipykernel
 
       - name: Run ${{ matrix.notebook }}
         run: jupyter nbconvert --to notebook --execute ${{ matrix.notebook }}

@@ -9,10 +9,19 @@ import sys
 
 import numpy as np
 import numpy.linalg as la
+import pandas as pd
 import pytest
+from anndata import AnnData
 
 from cellink.at._chi2_mixture import chi2_mixture_sf
-from cellink.at._null_model import NullModel2KronSumLR, svd_reduce
+from cellink.at._null_model import (
+    CollinearCovariatesError,
+    ConstantPhenotypeError,
+    NullModel2KronSumLR,
+    svd_reduce,
+)
+from cellink.at.skat import _skat_test
+from cellink.at.structlmm import StructLMM
 
 # Starting values of (Cr, Cn) that cellink passed to limix-core
 SKAT_INIT = (1e-9, 1.0)
@@ -162,6 +171,104 @@ def test_linearly_dependent_covariates_raise():
             NullModel2KronSumLR(y, F_bad, E)
 
 
+@pytest.mark.parametrize("scale", [1e-6, 1e-3, 1e4, 1e8])
+def test_result_does_not_depend_on_the_scale_of_G(scale):
+    """The search range follows the singular values of G, so G * scale gives the same fit."""
+    rng = np.random.default_rng(11)
+    n, k = 500, 5
+    E = rng.normal(size=(n, k))
+    y, F = _simulate(rng, n, E, h=0.5)
+    g = rng.binomial(2, 0.3, (n, 1)).astype(float)
+    ref = NullModel2KronSumLR(y, np.c_[F, g], E)
+    null = NullModel2KronSumLR(y, np.c_[F, g], E * scale)
+    np.testing.assert_allclose(null.LML, ref.LML, rtol=1e-10)
+    np.testing.assert_allclose(null.s2r * scale**2, ref.s2r, rtol=1e-6)
+    p_ref, p = (_score_test(m.P, y, g * E)[2] for m in (ref, null))
+    np.testing.assert_allclose(p, p_ref, rtol=1e-6)
+
+
+def test_covariates_of_very_different_scales_are_not_collinear():
+    """The rank check compares each column with its own norm, not with the largest column."""
+    rng = np.random.default_rng(12)
+    n = 20_000
+    F = np.c_[np.ones(n), rng.normal(size=n), 1e12 * rng.normal(size=n), 1.7e9 + rng.normal(size=n)]
+    y = rng.normal(size=(n, 1))
+    null = NullModel2KronSumLR(y, F, np.ones((n, 1)))
+    # rescaling the columns of F changes LML by the log of the scales; the last column is
+    # nearly collinear with the intercept (condition number 1e9), which limits the precision
+    norms = la.norm(F, axis=0)
+    rescaled = NullModel2KronSumLR(y, F / norms, np.ones((n, 1)))
+    np.testing.assert_allclose(null.LML, rescaled.LML + np.log(norms).sum(), rtol=1e-6)
+
+
+def test_invalid_input_raises():
+    rng = np.random.default_rng(13)
+    n = 30
+    E = rng.normal(size=(n, 2))
+    y, F = _simulate(rng, n, E, h=0.3)
+    y_nan = y.copy()
+    y_nan[3] = np.nan
+    with pytest.raises(ValueError, match="NaN"):
+        NullModel2KronSumLR(y_nan, F, E)
+    with pytest.raises(ValueError, match="more samples than covariates"):
+        NullModel2KronSumLR(y[:3], F[:3], E[:3])
+    with pytest.raises(ValueError, match="exactly one of G and US"):
+        NullModel2KronSumLR(y, F)
+
+
+def test_constant_phenotype_gives_p_one():
+    """y in the span of F: P y = 0, so the score is 0 and p = 1, as limix-core gave."""
+    rng = np.random.default_rng(14)
+    n = 300
+    X = rng.binomial(2, 0.3, (n, 5)).astype(float)
+    F = np.c_[np.ones(n), rng.normal(size=n)]
+    for y in (np.zeros((n, 1)), np.ones((n, 1)), F @ [[1.0], [2.0]]):
+        with pytest.raises(ConstantPhenotypeError):
+            NullModel2KronSumLR(y, F, np.ones((n, 1)))
+        with pytest.warns(UserWarning, match="constant"):
+            assert _skat_test(y, X, F)[0, 0] == 1.0
+
+    obs = pd.DataFrame({"pheno": np.zeros(n), "env": rng.normal(size=n)}, index=[f"D{i}" for i in range(n)])
+    adata = AnnData(X=X, obs=obs, var=pd.DataFrame(index=[f"snp{i}" for i in range(5)]))
+    with pytest.warns(UserWarning, match="constant"):
+        np.testing.assert_array_equal(StructLMM(y="pheno", E="env", data=adata).interaction_test(adata), 1.0)
+
+
+def test_constant_variant_gets_nan_and_the_scan_goes_on():
+    rng = np.random.default_rng(15)
+    n = 300
+    X = rng.binomial(2, 0.3, (n, 4)).astype(float)
+    X[:, 1] = 0.0
+    X[:, 2] = 2.0
+    obs = pd.DataFrame({"pheno": rng.normal(size=n), "env": rng.normal(size=n)}, index=[f"D{i}" for i in range(n)])
+    adata = AnnData(X=X, obs=obs, var=pd.DataFrame(index=[f"snp{i}" for i in range(4)]))
+    with pytest.warns(UserWarning, match="constant or collinear"):
+        p = StructLMM(y="pheno", E="env", data=adata).interaction_test(adata)
+    assert np.isnan(p[1:3]).all()
+    assert np.isfinite(p[[0, 3]]).all()
+
+
+def test_collinear_covariates_raise_before_the_scan():
+    rng = np.random.default_rng(16)
+    n = 100
+    obs = pd.DataFrame({"pheno": rng.normal(size=n), "env": rng.normal(size=n), "a": rng.normal(size=n)})
+    obs["b"] = 2 * obs["a"]
+    obs.index = [f"D{i}" for i in range(n)]
+    adata = AnnData(X=rng.binomial(2, 0.3, (n, 2)).astype(float), obs=obs)
+    with pytest.raises(CollinearCovariatesError):
+        StructLMM(y="pheno", E="env", F="a + b", data=adata)
+
+
+def test_fit_info():
+    rng = np.random.default_rng(17)
+    n = 200
+    X = rng.binomial(2, 0.3, (n, 5)).astype(float)
+    y, F = _simulate(rng, n, np.ones((n, 1)), h=0.0)
+    _, info = _skat_test(y, X, F, return_info=True)
+    null = NullModel2KronSumLR(y, F, np.ones((n, 1)))
+    assert info == {"s2r": null.s2r, "s2n": null.s2n, "LML": null.LML}
+
+
 def test_import_cellink_leaves_scipy_intact():
     """cellink patched scipy.__getattr__ for limix-core, which broke scipy.signal and others."""
     code = "import cellink, cellink.at, scipy; scipy.signal; scipy.io; scipy.datasets; scipy.linalg"
@@ -297,3 +404,30 @@ def test_matches_limix_with_one_hot_bins_and_donor_genotypes(limix_core, n, bins
         y = F0 @ rng.normal(size=F0.shape[1]) + 0.3 * g[:, 0] + 0.5 * E @ rng.normal(size=k)
         y = (y + rng.normal(size=donors * k))[:, None]
         _assert_matches_limix(limix_core, y, np.c_[F0, g], E, W=g * E)
+
+
+def test_structlmm_and_skat_match_limix_end_to_end(limix_core):
+    """StructLMM.interaction_test and _skat_test give limix-core's p-values."""
+    rng = np.random.default_rng(18)
+    n, k, m = 400, 3, 5
+    obs = pd.DataFrame(rng.normal(size=(n, k + 1)), columns=["e1", "e2", "e3", "cov"])
+    obs.index = [f"D{i}" for i in range(n)]
+    E = obs[["e1", "e2", "e3"]].to_numpy()
+    F = np.c_[np.ones(n), obs["cov"]]
+    X = rng.binomial(2, 0.3, (n, m)).astype(float)
+    y = F @ [0.5, 1.0] + 0.4 * X[:, 0] * E[:, 0] + 0.5 * E @ rng.normal(size=k) + rng.normal(size=n)
+    obs["pheno"] = y
+    adata = AnnData(X=X, obs=obs, var=pd.DataFrame(index=[f"snp{i}" for i in range(m)]))
+
+    p = StructLMM(y="pheno", E="e1 + e2 + e3 - 1", F="cov", data=adata).interaction_test(adata)
+    p_limix = []
+    for i in range(m):
+        g = X[:, [i]]
+        gp = _fit_limix(limix_core, y[:, None], np.c_[F, g], E, STRUCTLMM_INIT)
+        p_limix.append(_score_test(lambda Z, gp=gp: _P_limix(gp, Z), y[:, None], g * E)[2])
+    np.testing.assert_allclose(p, p_limix, rtol=FIT_RTOL)
+    assert p[0] < 1e-3
+
+    gp = _fit_limix(limix_core, y[:, None], F, np.ones((n, 1)), SKAT_INIT)
+    p_skat_limix = _score_test(lambda Z: _P_limix(gp, Z), y[:, None], X)[2]
+    np.testing.assert_allclose(_skat_test(y[:, None], X, F)[0, 0], p_skat_limix, rtol=FIT_RTOL)

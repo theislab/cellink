@@ -1,4 +1,5 @@
 import logging
+import warnings
 from typing import Literal
 
 import anndata
@@ -9,7 +10,7 @@ import scipy.stats as st
 
 from cellink._core import HiData
 from cellink.at._chi2_mixture import chi2_mixture_sf
-from cellink.at._null_model import NullModel2KronSumLR
+from cellink.at._null_model import ConstantPhenotypeError, NullModel2KronSumLR
 from cellink.at.base_model import Missing, align_to_index, dense_variant_matrix, resolve_slots, to_numpy, variant_rows
 from cellink.at.utils import (
     ensure_float64_array,
@@ -47,6 +48,9 @@ def _skat_test(
         With `return_info`: the REML variances of the null model, ``s2r`` (random intercept)
         and ``s2n`` (noise), and its REML value ``LML``.
 
+    A phenotype that is constant or fully explained by the covariates gives p = 1, with a
+    warning.
+
     Notes
     -----
     The null model ``y ~ N(F b, s2r 1 1^T + s2n I)`` is fitted by REML with
@@ -58,7 +62,13 @@ def _skat_test(
     F = np.ones([X.shape[0], 1]) if F is None else ensure_float64_array(F)
 
     # fit exact null model
-    null = NullModel2KronSumLR(y, F, np.ones([X.shape[0], 1]))
+    try:
+        null = NullModel2KronSumLR(y, F, np.ones([X.shape[0], 1]))
+    except ConstantPhenotypeError:
+        # P y = 0, so the score is 0 and p = 1, as limix-core gave
+        warnings.warn("The phenotype is constant or fully explained by the covariates; p = 1.", stacklevel=2)
+        info = {"s2r": np.nan, "s2n": 0.0, "LML": np.nan}
+        return (np.array([[1.0]]), info) if return_info else np.array([[1.0]])
 
     # score statistic
     XPY = X.T.dot(null.P(y))
