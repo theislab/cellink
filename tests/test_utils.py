@@ -56,3 +56,16 @@ def test_gaussianize():
         assert (np.argsort(Y[:, col]) == np.argsort(Y_gauss[:, col])).all()
     np.testing.assert_allclose(Y_gauss.mean(axis=0), 0, atol=1e-1)
     np.testing.assert_allclose(Y_gauss.std(axis=0), 1, rtol=1e-1)
+
+
+def test_gaussianize_ties_do_not_depend_on_row_order():
+    rng = np.random.default_rng(1)
+    # many tied values, like zeros in pseudobulk expression
+    Y = np.r_[np.zeros(40), rng.poisson(3, 60)].astype(float)[:, None]
+    perm = rng.permutation(Y.shape[0])
+
+    Y_gauss = gaussianize(Y)
+
+    np.testing.assert_array_equal(gaussianize(Y[perm]), Y_gauss[perm])
+    for value in np.unique(Y):
+        assert np.unique(Y_gauss[Y[:, 0] == value]).size == 1

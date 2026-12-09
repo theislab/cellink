@@ -178,3 +178,59 @@ def test_subset_genomic_region_without_variants_returns_empty_copy():
     out = subset_genomic_region(ad.AnnData(X=np.zeros((3, 0)), var=var), "1", 0, 100)
     assert out.n_vars == 0
     assert not out.is_view
+
+
+def test_add_vep_annos_numeric_columns_are_float(gdata, sample_vep_annos, tmp_path):
+    # pandas >= 3 reads text columns as the str dtype instead of object; numeric
+    # annotation columns that contain "-" must still be converted to float
+    lines = Path(sample_vep_annos).read_text().splitlines()
+    rows = []
+    n_data = 0
+    for line in lines:
+        if line.startswith("##"):
+            rows.append(line)
+        elif line.startswith("#"):
+            rows.append(f"{line}\tCADD_RAW")
+        else:
+            rows.append(f"{line}\t{'-' if n_data == 1 else 0.5 * n_data}")
+            n_data += 1
+    vep_file = tmp_path / "vep_with_cadd.txt"
+    vep_file.write_text("\n".join(rows) + "\n")
+
+    add_vep_annos_to_gdata(vep_anno_file=vep_file, gdata=gdata, dummy_consequence=True)
+    annos = gdata.uns[f"{AAnn.name_prefix}_{AAnn.vep}"]
+
+    for col in ["CADD_RAW", "PolyPhen"]:
+        assert pd.api.types.is_float_dtype(annos[col]), f"{col} has dtype {annos[col].dtype}"
+    assert annos["CADD_RAW"].isna().sum() == 1
+    assert annos["PolyPhen"].notna().any() and annos["PolyPhen"].isna().any()
+    assert not pd.api.types.is_numeric_dtype(annos["IMPACT"])
+
+
+def test_add_vep_annos_reads_gzipped_file(sample_vep_annos, tmp_path):
+    import gzip
+
+    vep_gz = tmp_path / "test_variants_vep_annotated.txt.gz"
+    with gzip.open(vep_gz, "wt") as f:
+        f.write(Path(sample_vep_annos).read_text())
+
+    from_txt = add_vep_annos_to_gdata(vep_anno_file=sample_vep_annos, gdata=sim_gdata(), dummy_consequence=True)
+    from_gz = add_vep_annos_to_gdata(vep_anno_file=vep_gz, gdata=sim_gdata(), dummy_consequence=True)
+
+    slot_name = f"{AAnn.name_prefix}_{AAnn.vep}"
+    pd.testing.assert_frame_equal(from_txt.uns[slot_name], from_gz.uns[slot_name])
+
+
+def test_add_vep_annos_keeps_file_order(gdata, sample_vep_annos):
+    # rows and columns follow the file, so the table is the same in every Python process
+    annos = add_vep_annos_to_gdata(vep_anno_file=sample_vep_annos, gdata=gdata, dummy_consequence=False).uns[
+        f"{AAnn.name_prefix}_{AAnn.vep}"
+    ]
+    header = next(line for line in Path(sample_vep_annos).read_text().splitlines() if not line.startswith("##"))
+    file_cols = [
+        c for c in header.split("\t")[1:] if c not in ["Gene", "Feature", "Allele", "Feature_type", "Location"]
+    ]
+    assert list(annos.columns) == file_cols
+    lines = Path(sample_vep_annos).read_text().splitlines()
+    file_ids = [line.split("\t")[0] for line in lines if not line.startswith("#")]
+    assert list(annos.index.get_level_values(AAnn.index)) == [i for i in file_ids if i in gdata.var.index]
