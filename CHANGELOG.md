@@ -103,10 +103,12 @@ variants" describes both.
 - `multiallelic` in `io.from_sgkit_dataset`, `io.read_sgkit_zarr` and `io.stream_pgen_to_zarr`, and `--multiallelic`
   in `cellink-pgen`: records with several ALT alleles are split into one biallelic record per ALT allele
   (`"split"`, the default), dropped with a warning (`"drop"`) or rejected (`"error"`).
-- `docs/tutorials/data/variant_annotation/variants_vep_annotated_reduced.txt.gz`: the VEP 112 annotations of the
-  burden testing tutorial's variants, reduced to the columns the tutorial uses, so the tutorial runs without the full
-  annotation file. Its `CADD_RAW` scores are not covered by the cellink license: they are free for non-commercial use
-  only (see the `README.md` next to the file).
+- `docs/tutorials/data/variant_annotation/`: annotation files for the burden testing tutorial's variants, so the
+  tutorial runs without the full annotation file. `variants_vep_annotated_reduced.txt.gz` holds the VEP 112
+  annotations reduced to the columns the tutorial uses. `CADD_GRCh38-v1.7_tutorial_variants.tsv.gz` holds the CADD
+  v1.7 scores of the same variants in CADD's original file format and copyright header, shipped with the CADD team's
+  permission. The CADD scores are not covered by the cellink license: they are free for non-commercial use only (see
+  the `README.md` next to the files).
 
 ### Changed
 
