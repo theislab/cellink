@@ -171,6 +171,12 @@ class Skat:
         missing : {"raise", "drop"}, optional
             What to do with rows that have a missing value in `Y` or `F`: raise an
             error (default) or leave them out.
+
+        Returns
+        -------
+        float
+            The SKAT p-value; NaN if no variant reaches `min_threshold` minor alleles or
+            more than `max_threshold` variants remain.
         """
         assert isinstance(data, anndata.AnnData | HiData), "data must be an anndata.AnnData or a HiData"
         assert isinstance(Y, str), "Y must be a string"
@@ -198,7 +204,7 @@ class Skat:
                 raise ValueError("Skat needs one row per donor, but some donors have several subgroup rows.")
             X_arr = X_arr[rows]
         X_arr = align_to_index(X_arr, row_index, None if Y_df.attrs.get("has_dummy_index", False) else Y_df.index)
-        return self._run_test(Y_arr, X_arr, F_arr)
+        return float(np.ravel(self._run_test(Y_arr, X_arr, F_arr))[0])
 
     def _run_test(
         self,
@@ -240,7 +246,7 @@ class Skat:
             _xlow = X[:, Ilow].sum(1)[:, None]
 
             if np.all(_xlow == 0):
-                logger.warning(f"There are no variants with a MAC < {self.min_threshold}.")
+                logger.info(f"There are no variants with a MAC < {self.min_threshold}; nothing to collapse.")
                 _Xskat = X[:, ~Ilow]
                 maf = 0.5 * _Xskat.mean(0)
             else:

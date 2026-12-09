@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning][].
   (`hd.G`, `hd.C` or `hd.S`) and the variables inside `group_mean(...)` or `crepeat(...)` from the other table. A
   column in both `hd.G.obs` and `hd.C.obs`, as `hd.aggregate(..., add_to_obs=True)` creates, no longer raises an
   error.
+- `Skat.run_test` returns the p-value as a `float`, as its signature says; it returned a `(1, 1)` array.
 - Variants are matched to the fitted rows by name, so the object passed to `test_association` or
   `interaction_test` may hold more rows than the model was fitted on.
 - `Skat` and `StructLMM` p-values no longer need `chiscore` (conda only): they come from Imhof's integral, compiled

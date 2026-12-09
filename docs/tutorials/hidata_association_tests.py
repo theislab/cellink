@@ -366,7 +366,7 @@ fig.tight_layout()
 # downstream of the start site have slightly smaller StructLMM p-values. The study tested its dynamic eQTLs with a linear mixed model per variant, with a
 # random intercept per donor and linear and quadratic trajectory terms. A model of that kind in
 # `statsmodels` took 2 to 29 s per variant on this data in our runs, while StructLMM took
-# 11 ms per variant for the 519 variants above. The mixed model uses the
+# 10 ms per variant for the 519 variants above. The mixed model uses the
 # repeated rows per donor and the order of the bins, so it can be more powerful; StructLMM is
 # the faster choice when you test many variants, genes or environments.
 
@@ -375,18 +375,27 @@ fig.tight_layout()
 #
 # `GWAS` tests one variant at a time. `Skat` tests whether a set of variants together
 # explains the phenotype, here all variants of the window, in each trajectory bin. It takes the
-# same inputs as `GWAS`, including the covariates `F`. Each variant is weighted by the Beta(1, 25)
-# density at its minor allele frequency, so rare variants weigh more, and variants with a minor
-# allele count below 10 are summed into one burden.
+# same inputs as `GWAS`, including the covariates `F`. By default each variant is weighted by
+# the Beta(1, 25) density at its minor allele frequency, which favours rare variants; variants
+# with a minor allele count below 10 are summed into one burden. `Skat(a=1, b=1)` gives every
+# variant the same weight.
 
 # %%
-per_bin["p_skat"] = [
-    Skat().run_test(
-        Y="FCRL3",
-        F="crepeat(sex) + crepeat(age)",
-        data=hd_traj.filter_subgroups(f"traj_bin == '{b}'"),
-        target_level="subgroup",
-    )
-    for b in BINS
-]
-per_bin[["n_donors", "p", "p_skat"]]
+for column, skat in [("p_skat", Skat()), ("p_skat_flat", Skat(a=1, b=1))]:
+    per_bin[column] = [
+        skat.run_test(
+            Y="FCRL3",
+            F="crepeat(sex) + crepeat(age)",
+            data=hd_traj.filter_subgroups(f"traj_bin == '{b}'"),
+            target_level="subgroup",
+        )
+        for b in BINS
+    ]
+per_bin[["n_donors", "p", "p_skat", "p_skat_flat"]]
+
+# %% [markdown]
+# With flat weights, `Skat` finds the window in the first bins (p = 7.7e-14 in T1, against
+# 1.5e-15 for the lead variant alone), and across bins its p-values follow those of the lead
+# variant. With the default weights the common lead variant gets almost no weight, and `Skat`
+# finds much less (p = 0.0036 in T1). Use the default weights for rare variants, as SKAT was
+# designed for, and flat weights or `GWAS` when common variants matter.

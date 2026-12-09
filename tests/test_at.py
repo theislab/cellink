@@ -133,6 +133,7 @@ def test_skat_testing():
     skat = Skat(min_threshold=10)
     pv = skat.run_test(Y="pheno", data=gdata)  # variants come from gdata.X
     assert pv is not None, "P-value is None"
+    assert isinstance(pv, float)
 
     pvp = skat.run_test(Y="pheno_perm", data=gdata)  # pv permutated
     logger.info(f"pv: {pv}, pvp: {pvp}")
@@ -173,11 +174,11 @@ def test_acat_testing():
     burden_pvp = gwas.getPv()  # pv permutated
 
     # ACAT testing
-    pvs = np.stack([skat_pv, burden_pv], axis=1)
+    pvs = np.stack([np.full_like(burden_pv, skat_pv), burden_pv], axis=1)
     pvs = utils.ensure_float64_array(pvs)
     pvs = pvs.reshape(1, -1)
     acat_pv = compute_acat(pvs=pvs)
-    pvps = np.stack([skat_pvp, burden_pvp], axis=1)
+    pvps = np.stack([np.full_like(burden_pvp, skat_pvp), burden_pvp], axis=1)
     pvps = utils.ensure_float64_array(pvps)
     pvps = pvps.reshape(1, -1)
     acat_pvp = compute_acat(pvs=pvps)
