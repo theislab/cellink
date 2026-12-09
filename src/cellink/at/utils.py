@@ -6,7 +6,6 @@ import anndata
 import numpy as np
 import pandas as pd
 import scipy as sp
-from numpy import asarray, atleast_1d
 
 from cellink._core import HiData
 
@@ -60,41 +59,34 @@ def xgower_factor_(X):
     return np.sqrt((a - b / X.shape[0]) / (X.shape[0] - 1))
 
 
-def davies_pvalue(tstats: np.array, weights: np.array, return_info=False) -> tuple[np.ndarray, dict] | np.ndarray:
+def davies_pvalue(tstats: np.array, weights: np.array, return_info=False) -> tuple[float, dict] | float:
     """
-    Joint significance of statistics derived from chi2-squared distributions.
+    P-value of a statistic distributed as a weighted sum of chi2(1) variables.
+
+    Kept under its old name for compatibility: it no longer uses Davies' method from
+    `chiscore`, but :func:`cellink.at._chi2_mixture.chi2_mixture_sf` (Imhof's integral, with
+    the saddlepoint approximation below 1e-8).
 
     Parameters
     ----------
     tstats : float
-        Test statistics.
+        Test statistic (a single value).
     weights : array_like
-        Weights of the linear combination.
+        Non-negative weights of the chi2(1) variables.
+    return_info : bool
+        Also return a dictionary ``{"p_value": p}``, for compatibility.
 
     Returns
     -------
     float, dict
-        Estimated p-value.
-        If return_info is True, also returns a dictionary with additional information.
+        The p-value, and with `return_info` also the dictionary.
     """
-    try:
-        from chiscore._davies import _pvalue_lambda
-    except ImportError as e:
-        raise ImportError(
-            "davies_pvalue (used by Skat) requires `chiscore`, which isn't installable via pip. "
-            "Install it with:\n\n    conda install -c conda-forge chiscore"
-        ) from e
+    from cellink.at._chi2_mixture import chi2_mixture_sf
 
-    tstats = asarray(atleast_1d(tstats), float)
-    weights = asarray(weights, float)
-    maxstats = tstats.max()
-    if maxstats > 0:
-        tstats = tstats / maxstats
-        weights = weights / maxstats
-    re = _pvalue_lambda(weights, tstats)
+    p = chi2_mixture_sf(tstats, weights)
     if return_info:
-        return re["p_value"][0], re
-    return re["p_value"][0]
+        return p, {"p_value": p}
+    return p
 
 
 def ensure_float64_array(arr: np.ndarray) -> np.ndarray:

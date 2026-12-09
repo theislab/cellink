@@ -9,9 +9,9 @@ import scipy
 import scipy.stats as st
 
 from cellink._core import HiData
+from cellink.at._chi2_mixture import chi2_mixture_sf
 from cellink.at.base_model import Missing, align_to_index, resolve_slots, to_numpy, variant_matrix, variant_rows
 from cellink.at.utils import (
-    davies_pvalue,
     ensure_float64_array,
     xgower_factor_,
 )
@@ -108,7 +108,7 @@ def _skat_test(
     PX = _P(X, gp)
     Lambda = X.T.dot(PX)
     lambdas = la.eigvalsh(Lambda)
-    pv = davies_pvalue(Q, lambdas)
+    pv = chi2_mixture_sf(Q, lambdas)
     if return_info:
         return np.array([[pv]]), info_opt
     return np.array([[pv]])
