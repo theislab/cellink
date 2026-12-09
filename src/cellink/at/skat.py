@@ -228,6 +228,9 @@ class Skat:
         float
             p-value of the SKAT test
         """
+        # count the minor allele, so the MAC threshold, the collapsed burden and the
+        # Beta(MAF) weights don't depend on which allele the dosage happens to count
+        X = np.where(X.mean(0) > 1.0, 2.0 - X, X)
         Ilow = X.sum(0) < self.min_threshold
 
         if (~Ilow).sum() == 0:

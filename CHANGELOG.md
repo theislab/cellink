@@ -39,6 +39,12 @@ and this project adheres to [Semantic Versioning][].
 - Variants are matched to the fitted rows by name, so the object passed to `test_association` or
   `interaction_test` may hold more rows than the model was fitted on.
 
+### Fixed
+
+- `Skat` counts the minor allele of each variant before applying the minor allele count threshold, the collapsed
+  burden and the Beta(MAF; 1, 25) weights. Before, it used the frequency of the counted allele, so a variant whose
+  counted allele was the common one got a weight near 0, and recoding a variant as `2 - x` changed the p-value.
+
 ### Removed
 
 - `exact` in `StructLMM.interaction_test`, with the approximate path that needed `limix-lmm`. Every variant gets
