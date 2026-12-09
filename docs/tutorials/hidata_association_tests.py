@@ -392,3 +392,10 @@ for column, skat in [("p_skat", Skat()), ("p_skat_flat", Skat(a=1, b=1))]:
         for b in BINS
     ]
 per_bin[["n_donors", "p", "p_skat", "p_skat_flat"]]
+
+# %% [markdown]
+# With flat weights, `Skat` finds the window in the first bins (p = 7.7e-14 in T1, against
+# 1.5e-15 for the lead variant alone), and across bins its p-values follow those of the lead
+# variant. With the default weights the common lead variant gets almost no weight, and `Skat`
+# finds much less (p = 0.0036 in T1). Use the default weights for rare variants, as SKAT was
+# designed for, and flat weights or `GWAS` when common variants matter.
