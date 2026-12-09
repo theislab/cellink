@@ -93,6 +93,48 @@ def test_get_model_matrix_cell_aggregation_crepeat(hd):
     np.testing.assert_allclose(X["crepeat(age)"].to_numpy(), expected)
 
 
+def test_categorical_inside_calls_keeps_full_rank(hd):
+    """A categorical variable inside crepeat() or group_mean() is coded next to the intercept.
+
+    With one column per level, the columns add up to the intercept, the model matrix loses
+    rank and GWAS inverts a singular F'F without an error.
+    """
+    sex = np.where(np.arange(hd.G.n_obs) % 2 == 0, "female", "male")
+    hd.G.obs["sex"] = pd.Categorical(sex)
+    hd.C.obs["state"] = pd.Categorical(np.where(np.arange(hd.C.n_obs) % 3 == 0, "naive", "memory"))
+
+    X = get_model_matrix(hd, "crepeat(sex) + crepeat(age)", target_level="cell")
+    assert list(X.columns) == ["Intercept", "crepeat(sex[T.male])", "crepeat(age)"]
+    expected = (hd.C.obs[hd.group_id].map(hd.G.obs["sex"]).astype(str) == "male").to_numpy()
+    np.testing.assert_array_equal(X["crepeat(sex[T.male])"].to_numpy(), expected)
+
+    X = get_model_matrix(hd, "age + group_mean(state)", target_level="group")
+    assert list(X.columns) == ["Intercept", "age", "group_mean(state[T.naive])"]
+    assert np.linalg.matrix_rank(X.to_numpy()) == X.shape[1]
+
+
+def test_gwas_with_categorical_crepeat_matches_numeric_coding():
+    """GWAS with crepeat(sex) of a categorical gives the p-values of a 0/1 sex column."""
+    rng = np.random.default_rng(0)
+    n = 60
+    donors = pd.DataFrame(
+        {"age": rng.integers(20, 80, n).astype(float), "sex": pd.Categorical(rng.choice(["female", "male"], n))},
+        index=[f"d{i}" for i in range(n)],
+    )
+    donors["male"] = (donors["sex"] == "male").astype(float)
+    samples = pd.DataFrame({"donor": donors.index, "y": rng.normal(size=n)}, index=[f"s{i}" for i in range(n)])
+    cells = pd.DataFrame({"donor": donors.index, "sample_id": samples.index}, index=[f"c{i}" for i in range(n)])
+    G = ad.AnnData(X=rng.binomial(2, 0.3, (n, 3)).astype(float), obs=donors, var=pd.DataFrame(index=["v1", "v2", "v3"]))
+    data = HiData(G=G, S=samples, C=ad.AnnData(obs=cells), group_id="donor", subgroup_id="sample_id")
+
+    pv = {}
+    for name, F in [("categorical", "crepeat(sex) + crepeat(age)"), ("numeric", "crepeat(male) + crepeat(age)")]:
+        gwas = GWAS(Y="y", F=F, data=data, target_level="subgroup")
+        gwas.test_association(data)
+        pv[name] = np.ravel(gwas.getPv())
+    np.testing.assert_allclose(pv["categorical"], pv["numeric"], rtol=1e-10)
+
+
 def test_get_model_matrix_plain_anndata():
     adata = sim_adata()
     adata.obs["pheno"] = np.random.randn(adata.n_obs)
