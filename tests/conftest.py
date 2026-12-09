@@ -1,3 +1,7 @@
+import matplotlib
+
+matplotlib.use("Agg")  # as in CI (MPLBACKEND=agg): a plot test must not open a window and wait for it to close
+
 import pandas as pd
 import pytest
 
