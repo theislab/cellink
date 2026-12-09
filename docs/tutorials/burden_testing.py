@@ -197,10 +197,7 @@ for cell_type in tqdm(np.unique(hd.C.obs[celltype_key])):  # tqdm(all_celltypes)
             warnings.filterwarnings("ignore", category=RuntimeWarning)
 
         for gene, row in tqdm(hd_chrom.C.var.iterrows(), total=hd_chrom.shape[3]):
-            Y = gaussianize(
-                hd_chrom.G.obsm[pb_gex_key][[gene]].values.astype("float")
-                + 1e-5 * np.random.randn(hd_chrom.shape[0], 1)
-            )
+            Y = gaussianize(hd_chrom.G.obsm[pb_gex_key][[gene]].values.astype("float"))
 
             start = max(0, row.start - cis_window)
             end = row.end + cis_window
