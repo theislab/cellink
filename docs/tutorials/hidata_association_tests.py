@@ -375,18 +375,20 @@ fig.tight_layout()
 #
 # `GWAS` tests one variant at a time. `Skat` tests whether a set of variants together
 # explains the phenotype, here all variants of the window, in each trajectory bin. It takes the
-# same inputs as `GWAS`, including the covariates `F`. Each variant is weighted by the Beta(1, 25)
-# density at its minor allele frequency, so rare variants weigh more, and variants with a minor
-# allele count below 10 are summed into one burden.
+# same inputs as `GWAS`, including the covariates `F`. By default each variant is weighted by
+# the Beta(1, 25) density at its minor allele frequency, which favours rare variants; variants
+# with a minor allele count below 10 are summed into one burden. `Skat(a=1, b=1)` gives every
+# variant the same weight.
 
 # %%
-per_bin["p_skat"] = [
-    Skat().run_test(
-        Y="FCRL3",
-        F="crepeat(sex) + crepeat(age)",
-        data=hd_traj.filter_subgroups(f"traj_bin == '{b}'"),
-        target_level="subgroup",
-    )
-    for b in BINS
-]
-per_bin[["n_donors", "p", "p_skat"]]
+for column, skat in [("p_skat", Skat()), ("p_skat_flat", Skat(a=1, b=1))]:
+    per_bin[column] = [
+        skat.run_test(
+            Y="FCRL3",
+            F="crepeat(sex) + crepeat(age)",
+            data=hd_traj.filter_subgroups(f"traj_bin == '{b}'"),
+            target_level="subgroup",
+        )
+        for b in BINS
+    ]
+per_bin[["n_donors", "p", "p_skat", "p_skat_flat"]]
