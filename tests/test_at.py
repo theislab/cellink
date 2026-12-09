@@ -133,6 +133,7 @@ def test_skat_testing():
     skat = Skat(min_threshold=10)
     pv = skat.run_test(Y="pheno", data=gdata)  # variants come from gdata.X
     assert pv is not None, "P-value is None"
+    assert isinstance(pv, float)
 
     pvp = skat.run_test(Y="pheno_perm", data=gdata)  # pv permutated
     logger.info(f"pv: {pv}, pvp: {pvp}")
