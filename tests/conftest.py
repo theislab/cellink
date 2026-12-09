@@ -1,5 +1,9 @@
 from types import SimpleNamespace
 
+import matplotlib
+
+matplotlib.use("Agg")  # as in CI (MPLBACKEND=agg): a plot test must not open a window and wait for it to close
+
 import numpy as np
 import pandas as pd
 import pytest
