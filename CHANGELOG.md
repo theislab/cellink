@@ -8,79 +8,6 @@ and this project adheres to [Semantic Versioning][].
 [keep a changelog]: https://keepachangelog.com/en/1.0.0/
 [semantic versioning]: https://semver.org/spec/v2.0.0.html
 
-## [Unreleased]
-
-### Added
-
-- `Skat.run_test` takes covariates `F`, resolved against `data` like `Y`.
-- `target_level="subgroup"` in `at.get_model_matrix`, `at.GWAS`, `at.Skat.run_test` and `at.StructLMM` for a
-  `HiData` with a subgroup level (`hd.S`): a formula reads the subgroup table, and `crepeat(x)` gives every subgroup
-  the value of its group. `StructLMM` copies each donor's genotypes to that donor's subgroups. `GWAS` and `Skat`
-  need at most one subgroup per donor.
-- `missing="drop"` in `at.GWAS`, `at.Skat.run_test` and `at.StructLMM` leaves out rows with a missing value in the
-  phenotype, covariates or environments. The default, `missing="raise"`, raises an error that says how many rows of
-  each input are missing.
-- `block_size` in `at.GWAS` (default 10,000): `test_association` reads and tests the variants in blocks of this size.
-- Formulas in `at.get_model_matrix` (and so `GWAS`, `Skat`, `StructLMM`) accept a whole `obsm` table such as `gPCs`,
-  which becomes one term per column, and variables inside stateful transforms such as `scale(age)` or
-  `bs(age, df=3)`, which formulaic doesn't list as required. A name that isn't found gets a hint: use backticks for
-  names such as `HLA-A`, `group_mean(x)` for a cell-level variable at the group level, `crepeat(x)` for a group-level
-  variable at the cell or subgroup level.
-
-### Changed
-
-- `at.GWAS`, `at.Skat` and `at.StructLMM` take only a `HiData` or an `AnnData` (`data=`); phenotype, covariates and
-  environments are formula strings resolved against it, and the variants are `data.G.X` (`HiData`) or `data.X`
-  (`AnnData`). Arrays are no longer accepted.
-- At each `target_level` of a `HiData`, `at.get_model_matrix` reads plain variables from the table of that level
-  (`hd.G`, `hd.C` or `hd.S`) and the variables inside `group_mean(...)` or `crepeat(...)` from the other table. A
-  column in both `hd.G.obs` and `hd.C.obs`, as `hd.aggregate(..., add_to_obs=True)` creates, no longer raises an
-  error.
-- `Skat.run_test` returns the p-value as a `float`, as its signature says; it returned a `(1, 1)` array.
-- Variants are matched to the fitted rows by name, so the object passed to `test_association` or
-  `interaction_test` may hold more rows than the model was fitted on.
-- `Skat` and `StructLMM` p-values no longer need `chiscore` (conda only): they come from Imhof's integral, compiled
-  with numba, and below 1e-8 from a saddlepoint approximation scaled to meet Imhof's value at 1e-8. Davies' method in `chiscore` returned p-values more
-  than 1e10 times too small below 1e-8, and up to 0.12 off above 0.5. `numba` is now a declared dependency.
-- `Skat` and `StructLMM` fit their null model with cellink's own REML code, derived from `limix-core` 1.0.2
-  (Apache License 2.0; Lippert, Horta, Stegle, Casale), instead of `limix-core`. It fits one trait, profiles the
-  noise variance and searches the variance ratio on a grid before refining, so it does not stop early or in the
-  worse of two REML minima, as `limix-core`'s optimizer sometimes did. A StructLMM variant takes 1.3 / 2.1 / 5.8 ms
-  instead of 8.3 / 8.9 / 14.5 ms at n = 1,000 / 5,000 / 20,000.
-- `_skat_test(..., return_info=True)` and `StructLMM.info_opt` give a dict with the variances `s2r` and `s2n` and
-  the REML value `LML`, instead of `limix-core`'s `(converged, optimizer info)` tuple.
-- In `StructLMM.interaction_test`, a variant that is constant or collinear with the covariates gets p = NaN with a
-  warning; before, `limix-core` raised a `LinAlgError` and stopped the scan. Linearly dependent covariates raise
-  `CollinearCovariatesError` (a `ValueError`) when the `StructLMM` is created. A phenotype that is constant or fully
-  explained by the covariates still gives p = 1, now with a warning, in `StructLMM` and `Skat`.
-
-### Fixed
-
-- A categorical variable inside `crepeat(...)` or `group_mean(...)` (and `group_max`, `group_median`, `group_first`)
-  is coded as it would be next to an intercept, for example `crepeat(sex[T.male])`. Before, it got one column per
-  level, which add up to the intercept, so the model matrix lost rank and `GWAS` returned wrong p-values with only an
-  ill-conditioned matrix warning.
-
-- cellink requires `formulaic>=1.2.2`, the first version that parses backtick-quoted names inside function calls.
-
-- `Skat` counts the minor allele of each variant before applying the minor allele count threshold, the collapsed
-  burden and the Beta(MAF; 1, 25) weights. Before, it used the frequency of the counted allele, so a variant whose
-  counted allele was the common one got a weight near 0, and recoding a variant as `2 - x` changed the p-value.
-
-### Removed
-
-- The `at` extra. `formulaic`, the only package left in it, is now a core dependency, so `cellink.at` (`GWAS`,
-  `StructLMM`, `Skat`) works after `pip install cellink-tools`.
-- `limix-core` from the `at` and `rvat` extras, with `six` and `setuptools<82`, which it imported without declaring.
-  It is now in the `test` extra, to compare cellink's null model against.
-- The patch of `scipy.__getattr__` that `import cellink` applied for `limix-core`. It made `scipy.signal`, `scipy.io`
-  and `scipy.datasets` raise `AttributeError` in every program that imported cellink.
-
-- The `formula_resolver` tutorial, which used the array interface that this release removes.
-
-- `exact` in `StructLMM.interaction_test`, with the approximate path that needed `limix-lmm`. Every variant gets
-  the exact score test.
-
 ## [0.3.0]
 
 Imputed dosages are kept, or called with a PLINK-style hard-call threshold. Records with several ALT alleles are split
@@ -109,6 +36,20 @@ variants" describes both.
   v1.7 scores of the same variants in CADD's original file format and copyright header, shipped with the CADD team's
   permission. The CADD scores are not covered by the cellink license: they are free for non-commercial use only (see
   the `README.md` next to the files).
+- `Skat.run_test` takes covariates `F`, resolved against `data` like `Y`.
+- `target_level="subgroup"` in `at.get_model_matrix`, `at.GWAS`, `at.Skat.run_test` and `at.StructLMM` for a
+  `HiData` with a subgroup level (`hd.S`): a formula reads the subgroup table, and `crepeat(x)` gives every subgroup
+  the value of its group. `StructLMM` copies each donor's genotypes to that donor's subgroups. `GWAS` and `Skat`
+  need at most one subgroup per donor.
+- `missing="drop"` in `at.GWAS`, `at.Skat.run_test` and `at.StructLMM` leaves out rows with a missing value in the
+  phenotype, covariates or environments. The default, `missing="raise"`, raises an error that says how many rows of
+  each input are missing.
+- `block_size` in `at.GWAS` (default 10,000): `test_association` reads and tests the variants in blocks of this size.
+- Formulas in `at.get_model_matrix` (and so `GWAS`, `Skat`, `StructLMM`) accept a whole `obsm` table such as `gPCs`,
+  which becomes one term per column, and variables inside stateful transforms such as `scale(age)` or
+  `bs(age, df=3)`, which formulaic doesn't list as required. A name that isn't found gets a hint: use backticks for
+  names such as `HLA-A`, `group_mean(x)` for a cell-level variable at the group level, `crepeat(x)` for a group-level
+  variable at the cell or subgroup level.
 
 ### Changed
 
@@ -130,6 +71,30 @@ variants" describes both.
   with pgenlib. Before, they were read without their allele counts, so `X` counted all their ALT alleles together.
 - `validate` fails on variants with several ALT alleles in `a1` and warns about multi-allelic sites split into
   biallelic records.
+- `at.GWAS`, `at.Skat` and `at.StructLMM` take only a `HiData` or an `AnnData` (`data=`); phenotype, covariates and
+  environments are formula strings resolved against it, and the variants are `data.G.X` (`HiData`) or `data.X`
+  (`AnnData`). Arrays are no longer accepted.
+- At each `target_level` of a `HiData`, `at.get_model_matrix` reads plain variables from the table of that level
+  (`hd.G`, `hd.C` or `hd.S`) and the variables inside `group_mean(...)` or `crepeat(...)` from the other table. A
+  column in both `hd.G.obs` and `hd.C.obs`, as `hd.aggregate(..., add_to_obs=True)` creates, no longer raises an
+  error.
+- `Skat.run_test` returns the p-value as a `float`, as its signature says; it returned a `(1, 1)` array.
+- Variants are matched to the fitted rows by name, so the object passed to `test_association` or
+  `interaction_test` may hold more rows than the model was fitted on.
+- `Skat` and `StructLMM` p-values no longer need `chiscore` (conda only): they come from Imhof's integral, compiled
+  with numba, and below 1e-8 from a saddlepoint approximation scaled to meet Imhof's value at 1e-8. Davies' method in `chiscore` returned p-values more
+  than 1e10 times too small below 1e-8, and up to 0.12 off above 0.5. `numba` is now a declared dependency.
+- `Skat` and `StructLMM` fit their null model with cellink's own REML code, derived from `limix-core` 1.0.2
+  (Apache License 2.0; Lippert, Horta, Stegle, Casale), instead of `limix-core`. It fits one trait, profiles the
+  noise variance and searches the variance ratio on a grid before refining, so it does not stop early or in the
+  worse of two REML minima, as `limix-core`'s optimizer sometimes did. A StructLMM variant takes 1.3 / 2.1 / 5.8 ms
+  instead of 8.3 / 8.9 / 14.5 ms at n = 1,000 / 5,000 / 20,000.
+- `_skat_test(..., return_info=True)` and `StructLMM.info_opt` give a dict with the variances `s2r` and `s2n` and
+  the REML value `LML`, instead of `limix-core`'s `(converged, optimizer info)` tuple.
+- In `StructLMM.interaction_test`, a variant that is constant or collinear with the covariates gets p = NaN with a
+  warning; before, `limix-core` raised a `LinAlgError` and stopped the scan. Linearly dependent covariates raise
+  `CollinearCovariatesError` (a `ValueError`) when the `StructLMM` is created. A phenotype that is constant or fully
+  explained by the covariates still gives p = 1, now with a warning, in `StructLMM` and `Skat`.
 
 ### Fixed
 
@@ -146,6 +111,16 @@ variants" describes both.
 - `tl.add_vep_annos_to_gdata` reads gzipped VEP files (`.gz`).
 - The burden testing tutorial no longer adds random noise to the expression before `gaussianize`, so it gives the same
   results on every run. `gaussianize` gives tied values one shared value.
+- A categorical variable inside `crepeat(...)` or `group_mean(...)` (and `group_max`, `group_median`, `group_first`)
+  is coded as it would be next to an intercept, for example `crepeat(sex[T.male])`. Before, it got one column per
+  level, which add up to the intercept, so the model matrix lost rank and `GWAS` returned wrong p-values with only an
+  ill-conditioned matrix warning.
+
+- cellink requires `formulaic>=1.2.2`, the first version that parses backtick-quoted names inside function calls.
+
+- `Skat` counts the minor allele of each variant before applying the minor allele count threshold, the collapsed
+  burden and the Beta(MAF; 1, 25) weights. Before, it used the frequency of the counted allele, so a variant whose
+  counted allele was the common one got a weight near 0, and recoding a variant as `2 - x` changed the p-value.
 
 ### Deprecated
 
@@ -157,6 +132,17 @@ variants" describes both.
 - `io.read_bgen` raises a `NotImplementedError` pointing to PLINK 2. It read BGEN files with sgkit, whose BGEN reader
   is released for zarr 2 only, so it failed with the zarr 3 that cellink needs. Convert BGEN files to PGEN with
   `plink2 --bgen file.bgen ref-first --sample file.sample --make-pgen` and read them with `io.stream_pgen_to_zarr`.
+- The `at` extra. `formulaic`, the only package left in it, is now a core dependency, so `cellink.at` (`GWAS`,
+  `StructLMM`, `Skat`) works after `pip install cellink-tools`.
+- `limix-core` from the `at` and `rvat` extras, with `six` and `setuptools<82`, which it imported without declaring.
+  It is now in the `test` extra, to compare cellink's null model against.
+- The patch of `scipy.__getattr__` that `import cellink` applied for `limix-core`. It made `scipy.signal`, `scipy.io`
+  and `scipy.datasets` raise `AttributeError` in every program that imported cellink.
+
+- The `formula_resolver` tutorial, which used the array interface that this release removes.
+
+- `exact` in `StructLMM.interaction_test`, with the approximate path that needed `limix-lmm`. Every variant gets
+  the exact score test.
 
 ## [0.2.0]
 
