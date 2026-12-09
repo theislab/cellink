@@ -9,7 +9,7 @@ import scipy
 import scipy.stats as st
 
 from cellink._core import HiData
-from cellink.at.base_model import Missing, align_to_index, resolve_slots, to_numpy, variant_matrix, variant_rows
+from cellink.at.base_model import Missing, align_to_index, dense_variant_matrix, resolve_slots, to_numpy, variant_rows
 from cellink.at.utils import (
     davies_pvalue,
     ensure_float64_array,
@@ -191,7 +191,7 @@ class Skat:
         F_arr = np.ones((Y_arr.shape[0], 1)) if F is None else to_numpy(slots["F"])
         F_arr = ensure_float64_array(F_arr)
 
-        X_arr = variant_matrix(data)
+        X_arr = dense_variant_matrix(data)
         rows, row_index = variant_rows(data, target_level)
         if rows is not None:
             if pd.Index(rows).has_duplicates:
