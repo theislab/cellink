@@ -39,7 +39,7 @@ and this project adheres to [Semantic Versioning][].
 - Variants are matched to the fitted rows by name, so the object passed to `test_association` or
   `interaction_test` may hold more rows than the model was fitted on.
 - `Skat` and `StructLMM` p-values no longer need `chiscore` (conda only): they come from Imhof's integral, compiled
-  with numba, and below 1e-8 from a saddlepoint approximation. Davies' method in `chiscore` returned p-values more
+  with numba, and below 1e-8 from a saddlepoint approximation scaled to meet Imhof's value at 1e-8. Davies' method in `chiscore` returned p-values more
   than 1e10 times too small below 1e-8, and up to 0.12 off above 0.5. `numba` is now a declared dependency.
 
 ### Fixed

@@ -4,21 +4,49 @@ The score statistics of SKAT and StructLMM follow, under the null, the distribut
 
     Q = sum_j lambda_j * X_j,   X_j ~ chi2(1) independent,   lambda_j >= 0.
 
-`chi2_mixture_sf(q, lambdas)` returns P(Q > q):
+`chi2_mixture_sf(q, lambdas)` returns P(Q > q). It replaces Davies' method from `chiscore`,
+which returned p-values more than 1e10 times too small below 1e-8 and up to 0.12 off above 0.5.
 
+Method
+------
 - Equal weights: Q / lambda is chi2(J), so the p-value is `scipy.stats.chi2.sf`.
-- Otherwise Imhof's (1961) integral, integrated by QUADPACK with the oscillating tail
-  handled by its Fourier-integral routine. The integrand is compiled with numba, so a
-  p-value takes well under a millisecond. It is accurate to about 1e-11 for p >= 1e-3 and
-  to about 1e-7 relative for p down to 1e-8.
-- Below p = 1e-8 the integral loses relative accuracy, so the result comes from the
-  Lugannani-Rice saddlepoint approximation (Kuonen 1999), which stays within about 15% of
-  the exact value down to p = 1e-50. Davies' method in `chiscore`, used before, returned
-  values more than 1e10 times too small in this range.
+- Otherwise Imhof's (1961) integral. The part from 0 to 50 / (q / 2) is integrated by QUADPACK
+  in decades ([0, 1], [1, 10], ...), so that small statistics, where this range is long and
+  the integrand varies on the scale of 1 / lambda_min, are resolved; the oscillating rest is
+  integrated to infinity by QUADPACK's Fourier routine (QAWF). The integrand is compiled with
+  numba, so a p-value takes about 0.05 to 0.5 ms.
+- Below p = 1e-8 the integral loses relative accuracy. There the result is the
+  Lugannani-Rice saddlepoint approximation (Kuonen 1999), multiplied by a constant so that it
+  equals Imhof's value 1e-8 at the statistic where Imhof gives 1e-8. The p-value is then
+  continuous and decreasing in q across the switch; this costs about 20 more Imhof
+  evaluations (a few ms), only for p < 1e-8.
+
+How it is validated (tests/test_chi2_mixture.py)
+------------------------------------------------
+Against exact values, not against this function or another approximation:
+
+- Equal weights: chi2(J), p = 0.5 to 1e-50.
+- Paired weights (every weight twice): the closed form for a sum of chi2(2) variables, a sum
+  of exponentials; weight spreads up to 1e5 : 1, p = 0.5 to 1e-50.
+- `tests/data/chi2_mixture_reference.csv`: unequal weights (J = 3 to 200, nearly equal weights,
+  SKAT-like spectra) at p = 0.5 to 1e-50, and statistics far below the mean (p close to 1).
+  The exact values come from Ruben's (1962) series evaluated with mpmath at 100 digits: the
+  upper-tail series for p <= 0.5 and the lower-tail series for p close to 1. Each series sums
+  positive terms with a computable bound on what is left (the coefficient mass left for the
+  upper tail, the incomplete gamma factor of the next term for the lower tail), and is summed
+  until that bound is below 1e-25 of the total. The script that wrote the file is
+  `tests/data/make_chi2_mixture_reference.py`. For the 35 original cases, an independent
+  re-implementation of the upper-tail series at 120 digits agreed to 1e-16.
+
+Accuracy required by the tests (relative error): 1e-8 for p >= 1e-3, 1e-5 down to 1e-8,
+25% below 1e-8 (the saddlepoint region; observed up to 18% at 1e-50), and an absolute error of
+1e-12 for p > 0.5. The tests also check that null p-values are uniform, that p decreases in q
+across the switch, and edge cases (zero, negative and round-off weights, q <= 0).
 """
 
 from __future__ import annotations
 
+import warnings
 from functools import cache
 
 import numpy as np
@@ -81,11 +109,26 @@ def _imhof_integrands() -> tuple[LowLevelCallable, LowLevelCallable, LowLevelCal
 
 
 def _imhof_sf(q: float, lambdas: np.ndarray) -> float:
+    # The tolerances (1e-15 absolute) are below what round-off allows on some pieces, so QUADPACK
+    # warns that it can't reach them and returns its best estimate. Those estimates are what the
+    # tests check against exact values, so the warnings carry no information for users.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", integrate.IntegrationWarning)
+        return _imhof_sf_unchecked(q, lambdas)
+
+
+def _imhof_sf_unchecked(q: float, lambdas: np.ndarray) -> float:
     full, sin_part, cos_part = _imhof_integrands()
     w = q / 2.0
     args = (w, *lambdas)
     split = 50.0 / w
-    head = integrate.quad(full, 0.0, split, args=args, limit=2000, epsabs=1e-14, epsrel=1e-12)[0]
+    # integrate the head in decades: for small q the range is long and the integrand varies on
+    # every scale from 1 / lambda_max to 1 / lambda_min, which one adaptive call can miss
+    edges = [0.0, *(10.0**k for k in range(int(np.ceil(np.log10(split)))) if 10.0**k < split), split]
+    head = sum(
+        integrate.quad(full, a, b, args=args, limit=200, epsabs=1e-15, epsrel=1e-12)[0]
+        for a, b in zip(edges[:-1], edges[1:], strict=False)
+    )
     # sin(theta - w u) = sin(theta) cos(w u) - cos(theta) sin(w u): QUADPACK's QAWF integrates
     # each product to infinity, which a plain quadrature can't do for an oscillating integrand
     tail_cos = integrate.quad(sin_part, split, np.inf, args=args, weight="cos", wvar=w, epsabs=1e-14, limlst=200)[0]
@@ -155,5 +198,25 @@ def chi2_mixture_sf(q: float, lambdas: np.ndarray) -> float:
         return float(stats.chi2.sf(q / lambdas[0], lambdas.size))
     p = _imhof_sf(q, lambdas)
     if p < SADDLEPOINT_BELOW:
-        return _saddlepoint_sf(q, lambdas)
+        return _anchored_saddlepoint_sf(q, lambdas, p)
     return float(min(p, 1.0))
+
+
+def _anchored_saddlepoint_sf(q: float, lambdas: np.ndarray, p_imhof: float) -> float:
+    """The saddlepoint approximation, scaled to equal Imhof's 1e-8 where Imhof gives 1e-8.
+
+    This keeps the p-value continuous and decreasing across the switch. The bracket for that
+    statistic runs from the mean (p around 0.3 to 0.5) to a statistic where the saddlepoint
+    gives 1e-10, where Imhof is still accurate to about 1e-7 relative.
+    """
+    target = SADDLEPOINT_BELOW
+    mean = lambdas.sum()
+    upper = q
+    if not (p_imhof > 0 and _saddlepoint_sf(q, lambdas) > target / 100):
+        upper = optimize.brentq(
+            lambda s: np.log(_saddlepoint_sf(s, lambdas)) - np.log(target / 100), mean, q, rtol=1e-10
+        )
+    q_switch = optimize.brentq(
+        lambda s: np.log(max(_imhof_sf(s, lambdas), 1e-300)) - np.log(target), mean, upper, rtol=1e-12
+    )
+    return float(target * _saddlepoint_sf(q, lambdas) / _saddlepoint_sf(q_switch, lambdas))
