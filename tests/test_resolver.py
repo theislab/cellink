@@ -351,6 +351,14 @@ def hd_both():
     return HiData(G=G, C=C, group_id="donor_id")
 
 
+def test_same_group_function_twice(hd_both):
+    """Two calls of one aggregation function in a group-level formula each give a column."""
+    X = get_model_matrix(hd_both, "group_first(ncounts) + group_first(FCRL3)", target_level="group")
+    assert {"group_first(ncounts)", "group_first(FCRL3)"} <= set(X.columns)
+    first = hd_both.C.obs.groupby("donor_id", observed=True)["ncounts"].first()
+    np.testing.assert_allclose(X["group_first(ncounts)"], first.loc[X.index])
+
+
 def test_each_level_reads_its_own_table(hd_both):
     """A name in both G and C is read from the table of the target level, not reported as ambiguous."""
     X = get_model_matrix(hd_both, "ncounts + age", target_level="group")
