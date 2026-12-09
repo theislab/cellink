@@ -106,6 +106,7 @@ def _read_covariates(prefix):
 
 
 def test_covariates_have_no_intercept_and_keep_first_donor(tmp_path, hd):
+    pytest.importorskip("pgenlib")  # run_tensorqtl writes the genotypes as PGEN
     prefix = str(tmp_path / "tq")
     run_tensorqtl(hd, mode="trans", prefix=prefix, run=False)
     cov = _read_covariates(prefix)
@@ -135,6 +136,7 @@ def test_missing_covariate_values_raise(tmp_path, hd):
 
 
 def test_constant_covariate_is_dropped(tmp_path, hd, caplog):
+    pytest.importorskip("pgenlib")  # run_tensorqtl writes the genotypes as PGEN
     hd.G.obs["sex"] = 1
     prefix = str(tmp_path / "tq")
     with caplog.at_level("WARNING", logger="cellink.tl.external._tensorqtl"):
@@ -144,6 +146,7 @@ def test_constant_covariate_is_dropped(tmp_path, hd, caplog):
 
 
 def test_without_covariates_no_covariates_file_is_passed(tmp_path, hd):
+    pytest.importorskip("pgenlib")  # run_tensorqtl writes the genotypes as PGEN
     prefix = str(tmp_path / "tq")
     cmd = run_tensorqtl(hd, mode="trans", prefix=prefix, encode_sex=False, encode_age=False, run=False)
     assert "--covariates" not in shlex.split(cmd)
