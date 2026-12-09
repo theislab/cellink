@@ -35,6 +35,8 @@ dependencies = [
   "matplotlib>=3.10",
   "mudata>=0.3.1",
   "muon>=0.1.7",
+  # compiles the integrand of the Skat and StructLMM p-values (cellink.at._chi2_mixture)
+  "numba>=0.60",
   "numexpr>=2.10.2",
   "numpy>=2.2",
   "pandas>=2.3",
@@ -117,8 +119,6 @@ optional-dependencies.pgen = [
 ]
 
 optional-dependencies.rvat = [
-  # installation wit pip doesn't work, install via conda install -c conda-forge chiscore
-  # "chiscore",
   "limix-core>=1.0.2",
   "pybiomart>=0.2",
   # limix-core imports six and pkg_resources without declaring them

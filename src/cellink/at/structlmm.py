@@ -8,6 +8,7 @@ import scipy.linalg as la
 from tqdm import tqdm
 
 from cellink._core import HiData
+from cellink.at._chi2_mixture import chi2_mixture_sf
 from cellink.at.base_model import (
     Level,
     Missing,
@@ -17,7 +18,7 @@ from cellink.at.base_model import (
     to_numpy,
     variant_rows,
 )
-from cellink.at.utils import compute_eigenvals, davies_pvalue, ensure_float64_array
+from cellink.at.utils import compute_eigenvals, ensure_float64_array
 
 if TYPE_CHECKING:
     from limix_core.gp import GP2KronSumLR
@@ -204,4 +205,4 @@ class StructLMM:
         PW = self._P(W, gp)
         Lambda = W.T.dot(PW)
         lambdas = compute_eigenvals(Lambda)
-        return davies_pvalue(Q, lambdas)
+        return chi2_mixture_sf(Q, lambdas)
