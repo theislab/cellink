@@ -5,7 +5,6 @@
 :maxdepth: 1
 
 hidata_basics
-formula_resolver
 pseudobulk_eqtl
 pseudobulk_eqtl_jaxqtl_tensorqtl
 explore_annotations
