@@ -135,3 +135,27 @@ def test_runner_container_configs_by_name(configure, name, mode):
 def test_runner_with_missing_config_path_raises_instead_of_using_defaults(tmp_path):
     with pytest.raises(FileNotFoundError):
         _ldsc.LDSCRunner(str(tmp_path / "typo" / "ldsc.yaml"))
+
+
+def test_get_onek1k_skips_the_vcf_once_converted(tmp_path, monkeypatch):
+    """With OneK1K.noGP.vcz in place, get_onek1k neither downloads nor checks the 12.7 GB VCF and its index."""
+    from cellink.resources import _datasets
+
+    (tmp_path / "onek1k" / "OneK1K.noGP.vcz").mkdir(parents=True)
+    fetched = []
+    monkeypatch.setattr(_datasets, "_download_file", lambda url, dest, checksum: fetched.append(Path(dest).name))
+
+    class Stop(Exception):
+        pass
+
+    def stop(*args, **kwargs):
+        raise Stop
+
+    monkeypatch.setattr(_datasets.cl.io, "read_sgkit_zarr", stop)
+    with pytest.raises(Stop):
+        resources.get_onek1k(data_home=str(tmp_path))
+    assert fetched == ["onek1k_cellxgene.h5ad", "gene_counts_Ensembl_105_phenotype_metadata.tsv.gz"]
+
+    fetched.clear()
+    resources.get_onek1k(data_home=str(tmp_path), only_download=True)
+    assert "OneK1K.noGP.vcf.gz" in fetched

@@ -487,12 +487,18 @@ def get_onek1k(
 
     config = _load_config(config_path, config_dict)
 
+    # the VCF and its index are only read by the preprocessing below; once the genotypes are
+    # converted to OneK1K.noGP.vcz they aren't needed (and may have been deleted to save 12.7 GB)
+    needs_vcf = only_download or rerun_preprocessing or not os.path.isdir(DATA / "OneK1K.noGP.vcz")
     for file in config["remote_files"]:
+        if not needs_vcf and file["filename"].startswith("OneK1K.noGP.vcf"):
+            logging.info(f"Skipping {file['filename']}: the genotypes are already converted to OneK1K.noGP.vcz")
+            continue
         checksum = file.get("checksum") if verify_checksum else None
         _download_file(file["url"], DATA / file["filename"], checksum)
 
     if not only_download:
-        if not os.path.isdir(DATA / "OneK1K.noGP.vcz") or rerun_preprocessing:
+        if needs_vcf:
             if shutil.which("plink") is None:
                 raise OSError("PLINK is required for OneK1K preprocessing but was not found on PATH.")
 
