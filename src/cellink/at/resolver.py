@@ -191,7 +191,8 @@ def _hidata_model_matrix(hd: HiData, formula_str: str, target_level: str, parser
 
     final_df = pd.DataFrame(index=level.obs_names)
     if target_level == "group":
-        for name, _ in found:
+        # each function once: a second pass would re-wrap the calls it already rewrote
+        for name in dict.fromkeys(name for name, _ in found):
             for call in _find_custom_transforms(formula_str, name):
                 inner_matrix = Formula(f"{call['inner']} - 1").get_model_matrix(inner_df)
                 names = []
