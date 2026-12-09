@@ -42,11 +42,15 @@ and this project adheres to [Semantic Versioning][].
 
 ### Fixed
 
+- The `at` and `rvat` extras install `six` and `setuptools<82`, which `limix-core` imports without declaring, and `at` requires `formulaic>=1.2.2`, the first version that parses backtick-quoted names inside function calls.
+
 - `Skat` counts the minor allele of each variant before applying the minor allele count threshold, the collapsed
   burden and the Beta(MAF; 1, 25) weights. Before, it used the frequency of the counted allele, so a variant whose
   counted allele was the common one got a weight near 0, and recoding a variant as `2 - x` changed the p-value.
 
 ### Removed
+
+- The `formula_resolver` tutorial, which used the array interface that this release removes.
 
 - `exact` in `StructLMM.interaction_test`, with the approximate path that needed `limix-lmm`. Every variant gets
   the exact score test.

@@ -80,6 +80,9 @@ def test_subgroup_level_needs_a_subgroup_table():
 
 def test_structlmm_subgroup_level_matches_copied_genotypes():
     pytest.importorskip("limix_core")
+    pytest.importorskip(
+        "chiscore", reason="StructLMM p-values need chiscore, install with `conda install -c conda-forge chiscore`"
+    )
     hd = _three_levels()
     flat = _flat(hd)
     p_hd = StructLMM(
