@@ -14,7 +14,7 @@ from cellink._core import DAnn, GAnn
 from cellink.tl._rvat import run_burden_test, beta_weighting
 from cellink.utils import column_normalize, gaussianize
 
-from cellink.datasets import get_onek1k
+from cellink.resources import get_onek1k
 
 DATA = Path(cl.__file__).parent.parent.parent / "docs/tutorials/data"
 
@@ -176,6 +176,16 @@ for cell_type in tqdm(np.unique(hd.C.obs[celltype_key])):  # tqdm(all_celltypes)
         F[:, 2:] = column_normalize(F[:, 2:].astype("float"))
 
         F = F.astype("float")
+        # run_burden_test reads Y and the covariates by name from the AnnData, so give the columns names
+        n_g = hd_chrom.G.obsm["gPCs"].shape[1]
+        covariates = pd.DataFrame(
+            F[:, 1:],
+            index=hd_chrom.G.obs_names,
+            columns=["sex", "age"]
+            + [f"gPC{i}" for i in range(1, n_g + 1)]
+            + [f"ePC{i}" for i in range(1, F.shape[1] - 2 - n_g)],
+        )
+        F_formula = " + ".join(covariates.columns)
 
         results = []
         if isinstance(hd_chrom.G.X, da.Array | ad._core.views.DaskArrayView):
@@ -198,13 +208,20 @@ for cell_type in tqdm(np.unique(hd.C.obs[celltype_key])):  # tqdm(all_celltypes)
             _G = _G[:, (_G.var.pos > start)]
             _G = _G[:, (_G.X.std(0) != 0)]
             _G = _G.copy()
+            _G.obs = covariates.assign(y=Y.ravel())
 
             # TODO make strand aware
             # _G.varm["variant_annotation"]["tss_distance"] = np.abs(row.start - _G.var["pos"])
             # _G.varm["variant_annotation"]["tss_distance_exp"] = np.exp(-1e-5 * _G.varm["variant_annotation"]["tss_distance"])
 
             rdf = run_burden_test(
-                _G, Y, F, gene, annotation_cols=annotation_cols, burden_agg_fct=burden_agg_fct, run_lrt=run_lrt
+                _G,
+                "y",
+                F_formula,
+                gene,
+                annotation_cols=annotation_cols,
+                burden_agg_fct=burden_agg_fct,
+                run_lrt=run_lrt,
             )
             results.append(rdf)
 
