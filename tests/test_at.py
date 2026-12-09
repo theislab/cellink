@@ -2,6 +2,7 @@ import importlib.util
 import logging
 
 import numpy as np
+import pandas as pd
 import pytest
 from anndata import AnnData
 
@@ -530,3 +531,21 @@ def test_acat_drops_weights_of_nan_pvalues_and_normalises():
     assert weighted == pytest.approx(acat_test(np.array([0.01, 0.5])))
     rows = compute_acat(np.array([[0.01, np.nan, 0.5]]), weights=np.array([1.0, 1.0, 1.0]))
     assert rows[0] == pytest.approx(acat_test(np.array([0.01, 0.5])))
+
+
+def test_skat_does_not_depend_on_which_allele_is_counted():
+    """Weights and the low-count burden use the minor allele, so recoding a variant as 2 - x keeps the p-value."""
+    pytest.importorskip("chiscore", reason="Skat needs chiscore, install with `conda install -c conda-forge chiscore`")
+    from cellink.at.skat import Skat
+
+    rng = np.random.default_rng(0)
+    n, s = 500, 30
+    freq = rng.uniform(0.005, 0.3, s)
+    X = rng.binomial(2, freq, size=(n, s)).astype(float)
+    y = X[:, :5] @ rng.normal(0, 0.3, 5) + rng.normal(size=n)
+    flipped = X.copy()
+    flipped[:, ::2] = 2 - flipped[:, ::2]  # count the major allele for every second variant
+    obs = pd.DataFrame({"pheno": y}, index=[f"D{i}" for i in range(n)])
+    p = Skat().run_test(Y="pheno", data=AnnData(X, obs=obs))
+    p_flipped = Skat().run_test(Y="pheno", data=AnnData(flipped, obs=obs))
+    assert p == pytest.approx(p_flipped, rel=1e-6)
