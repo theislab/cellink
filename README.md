@@ -119,13 +119,33 @@ If you found a bug, please use the [issue tracker](https://github.com/theislab/c
 
 ## Release notes
 
-t.b.a
-
-<!-- See the [changelog][]. -->
+The [changelog](https://cellink-docs.readthedocs.io/en/latest/changelog.html) lists the changes in each release, and
+the [GitHub releases](https://github.com/theislab/cellink/releases) hold the release notes of every version.
 
 ## Citation
 
-> t.b.a
+If you use cellink, please cite our [preprint](https://doi.org/10.64898/2026.12.04.771383):
+
+> Arnoldt, L., Engelmann, J. P., Holtkamp, E. et al. cellink bridges donor genotypes and single-cell profiles for
+> end-to-end single-cell genetics. bioRxiv (2026). https://doi.org/10.64898/2026.12.04.771383
+
+```bibtex
+@article{arnoldt2026cellink,
+  title = {cellink bridges donor genotypes and single-cell profiles for end-to-end single-cell genetics},
+  author = {Arnoldt, Lucas and Engelmann, Jan P. and Holtkamp, Eva and Nappi, Antonio and Aliyeva, Ayshan and
+            Muck, Marcel and Consoli, Lorenzo and Pinto, Goncalo and Roellin, Eljas and Gold, Ilan and
+            Ozleyen, Selman and Giacopuzzi, Edoardo and {CARDINAL Consortium} and van Heel, David A. and
+            Soranzo, Nicole and Gagneur, Julien and Stegle, Oliver and Clarke, Brian and Casale, Francesco Paolo and
+            Theis, Fabian J.},
+  journal = {bioRxiv},
+  year = {2026},
+  doi = {10.64898/2026.12.04.771383},
+  url = {https://www.biorxiv.org/content/10.64898/2026.12.04.771383v1}
+}
+```
+
+The same reference is in [CITATION.cff](https://github.com/theislab/cellink/blob/main/CITATION.cff), which GitHub
+offers under "Cite this repository".
 
 [mambaforge]: https://github.com/conda-forge/miniforge#mambaforge
 [scverse discourse]: https://discourse.scverse.org/
