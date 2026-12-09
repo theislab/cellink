@@ -366,7 +366,7 @@ fig.tight_layout()
 # downstream of the start site have slightly smaller StructLMM p-values. The study tested its dynamic eQTLs with a linear mixed model per variant, with a
 # random intercept per donor and linear and quadratic trajectory terms. A model of that kind in
 # `statsmodels` took 2 to 29 s per variant on this data in our runs, while StructLMM took
-# 11 ms per variant for the 519 variants above. The mixed model uses the
+# 10 ms per variant for the 519 variants above. The mixed model uses the
 # repeated rows per donor and the order of the bins, so it can be more powerful; StructLMM is
 # the faster choice when you test many variants, genes or environments.
 
