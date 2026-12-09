@@ -64,7 +64,7 @@ how to add a subgroup level, such as samples, or the
 - [Rare variant association tests](https://cellink-docs.readthedocs.io/en/latest/tutorials/burden_testing.html)
 - [Clumping and pruning](https://cellink-docs.readthedocs.io/en/latest/tutorials/clumping_pruning.html)
 - [Colocalization](https://cellink-docs.readthedocs.io/en/latest/tutorials/colocalization.html)
-- [Writing association tests as formula strings](https://cellink-docs.readthedocs.io/en/latest/tutorials/formula_resolver.html)
+- [Association tests on a HiData](https://cellink-docs.readthedocs.io/en/latest/tutorials/hidata_association_tests.html)
 
 **Heritability, gene programs and GWAS integration**
 - [LD score regression for cell types](https://cellink-docs.readthedocs.io/en/latest/tutorials/cell_level_ldsc_analysis.html)
