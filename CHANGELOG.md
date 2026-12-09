@@ -8,6 +8,58 @@ and this project adheres to [Semantic Versioning][].
 [keep a changelog]: https://keepachangelog.com/en/1.0.0/
 [semantic versioning]: https://semver.org/spec/v2.0.0.html
 
+## [Unreleased]
+
+### Added
+
+- `Skat.run_test` takes covariates `F`, resolved against `data` like `Y`.
+- `target_level="subgroup"` in `at.get_model_matrix`, `at.GWAS`, `at.Skat.run_test` and `at.StructLMM` for a
+  `HiData` with a subgroup level (`hd.S`): a formula reads the subgroup table, and `crepeat(x)` gives every subgroup
+  the value of its group. `StructLMM` copies each donor's genotypes to that donor's subgroups. `GWAS` and `Skat`
+  need at most one subgroup per donor.
+- `missing="drop"` in `at.GWAS`, `at.Skat.run_test` and `at.StructLMM` leaves out rows with a missing value in the
+  phenotype, covariates or environments. The default, `missing="raise"`, raises an error that says how many rows of
+  each input are missing.
+- `block_size` in `at.GWAS` (default 10,000): `test_association` reads and tests the variants in blocks of this size.
+- Formulas in `at.get_model_matrix` (and so `GWAS`, `Skat`, `StructLMM`) accept a whole `obsm` table such as `gPCs`,
+  which becomes one term per column, and variables inside stateful transforms such as `scale(age)` or
+  `bs(age, df=3)`, which formulaic doesn't list as required. A name that isn't found gets a hint: use backticks for
+  names such as `HLA-A`, `group_mean(x)` for a cell-level variable at the group level, `crepeat(x)` for a group-level
+  variable at the cell or subgroup level.
+
+### Changed
+
+- `at.GWAS`, `at.Skat` and `at.StructLMM` take only a `HiData` or an `AnnData` (`data=`); phenotype, covariates and
+  environments are formula strings resolved against it, and the variants are `data.G.X` (`HiData`) or `data.X`
+  (`AnnData`). Arrays are no longer accepted.
+- At each `target_level` of a `HiData`, `at.get_model_matrix` reads plain variables from the table of that level
+  (`hd.G`, `hd.C` or `hd.S`) and the variables inside `group_mean(...)` or `crepeat(...)` from the other table. A
+  column in both `hd.G.obs` and `hd.C.obs`, as `hd.aggregate(..., add_to_obs=True)` creates, no longer raises an
+  error.
+- `Skat.run_test` returns the p-value as a `float`, as its signature says; it returned a `(1, 1)` array.
+- Variants are matched to the fitted rows by name, so the object passed to `test_association` or
+  `interaction_test` may hold more rows than the model was fitted on.
+
+### Fixed
+
+- A categorical variable inside `crepeat(...)` or `group_mean(...)` (and `group_max`, `group_median`, `group_first`)
+  is coded as it would be next to an intercept, for example `crepeat(sex[T.male])`. Before, it got one column per
+  level, which add up to the intercept, so the model matrix lost rank and `GWAS` returned wrong p-values with only an
+  ill-conditioned matrix warning.
+
+- The `at` and `rvat` extras install `six` and `setuptools<82`, which `limix-core` imports without declaring, and `at` requires `formulaic>=1.2.2`, the first version that parses backtick-quoted names inside function calls.
+
+- `Skat` counts the minor allele of each variant before applying the minor allele count threshold, the collapsed
+  burden and the Beta(MAF; 1, 25) weights. Before, it used the frequency of the counted allele, so a variant whose
+  counted allele was the common one got a weight near 0, and recoding a variant as `2 - x` changed the p-value.
+
+### Removed
+
+- The `formula_resolver` tutorial, which used the array interface that this release removes.
+
+- `exact` in `StructLMM.interaction_test`, with the approximate path that needed `limix-lmm`. Every variant gets
+  the exact score test.
+
 ## [0.3.0]
 
 Imputed dosages are kept, or called with a PLINK-style hard-call threshold. Records with several ALT alleles are split

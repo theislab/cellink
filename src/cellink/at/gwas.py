@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from typing import Literal
-
 import anndata
 import numpy as np
 import pandas as pd
@@ -9,7 +7,16 @@ import scipy.linalg as la
 import scipy.stats as st
 
 from cellink._core import HiData
-from cellink.at.base_model import fetch_raw_slot, to_numpy
+from cellink.at.base_model import (
+    Level,
+    Missing,
+    align_to_index,
+    dense_variant_matrix,
+    n_variants,
+    resolve_slots,
+    to_numpy,
+    variant_rows,
+)
 from cellink.at.utils import ensure_float64_array
 
 __all__ = ["GWAS"]
@@ -20,33 +27,37 @@ class GWAS:
 
     def __init__(
         self,
-        Y: np.ndarray | str,
-        F: np.ndarray | str | None = None,
+        Y: str,
+        F: str | None = None,
         *,
-        data: HiData | anndata.AnnData | pd.DataFrame | None = None,
-        target_level: Literal["group", "cell"] | None = None,
+        data: HiData | anndata.AnnData,
+        target_level: Level | None = None,
+        missing: Missing = "raise",
+        block_size: int = 10_000,
     ) -> None:
         """
         Initialize the GWAS class.
 
         Parameters
         ----------
-            Y : (`N`, `1`) ndarray, or str
-                outputs. Either a numpy array directly, or, when `data` is
-                provided, a formula string (e.g. ``"phenotype"``) resolved
+            Y : str
+                outputs. A formula string (e.g. ``"phenotype"``) resolved
                 against `data`.
-            F : (`N`, `K`) ndarray, or str
-                covariates. If not specified, an intercept is assumed. Either
-                a numpy array directly, or, when `data` is provided, a formula
-                string (e.g. ``"age + sex"``) resolved against `data`; an
-                intercept column is kept for a string formula (unlike `Y`).
-            data : HiData, AnnData, or pandas.DataFrame, optional
-                Data container `Y`/`F` are resolved against when either is
-                given as a string. Ignored (and not required) when `Y`/`F`
-                are already numpy arrays.
-            target_level : {"group", "cell"}, optional
-                Required when `data` is a `HiData` and `Y`/`F` are formula
-                strings, since a `HiData` has values at both levels.
+            F : str, optional
+                covariates. If not specified, an intercept-only column is used.
+                A formula string (e.g. ``"age + sex"``) resolved against `data`;
+                an intercept column is kept for the formula.
+            data : HiData or AnnData
+                Data container `Y`/`F` are resolved against.
+            target_level : {"group", "subgroup"}, optional
+                Required when `data` is a `HiData`. ``"subgroup"`` needs at most one
+                subgroup per group, for example a HiData subset to one cell state.
+            missing : {"raise", "drop"}, optional
+                What to do with rows that have a missing value in `Y` or `F`: raise
+                an error (default) or leave them out.
+            block_size : int, optional
+                Number of variants materialised and tested at once by
+                `test_association`, which bounds its memory use.
 
         Notes
         -----
@@ -58,21 +69,26 @@ class GWAS:
                 * F has two dimensions (either a column vector to model intercept or a matrix with covariates)
                 * F has the same number of rows as Y
         """
-        if isinstance(Y, str) or isinstance(F, str):
-            if isinstance(Y, str):
-                Y = to_numpy(fetch_raw_slot(data, Y, "Y", target_level=target_level, add_intercept=False))
-            if isinstance(F, str):
-                F = to_numpy(fetch_raw_slot(data, F, "F", target_level=target_level, add_intercept=True))
+        if isinstance(data, HiData) and target_level == "cell":
+            raise ValueError(
+                "GWAS reads variants from `hd.G.X`, which is one row per donor, so a cell-level "
+                "phenotype would pair each genotype with many cells and treat them as independent "
+                'observations. Aggregate the phenotype instead (Y="group_mean(<gene>)", '
+                'target_level="group"), or use StructLMM, which models the cell-level structure.'
+            )
+        self._target_level = target_level
+        self.block_size = int(block_size)
+        slots = resolve_slots(data, {"Y": (Y, False), "F": (F, True)}, target_level=target_level, missing=missing)
+        Y_df = slots["Y"]
+        # remember which observations the null is fitted on, so `test_association` can
+        # verify that whatever it is handed lines up with them
+        self._obs_index = None if Y_df.attrs.get("has_dummy_index", False) else Y_df.index
+        Y = to_numpy(Y_df)
+        F = np.ones((Y.shape[0], 1)) if F is None else to_numpy(slots["F"])
 
         # sanity checks
-        assert isinstance(Y, np.ndarray), "Y must be a numpy array (or a formula string together with `data=`)"
-        assert Y.ndim == 2, "Y must be a 2D numpy array"
-
-        if F is None:
-            F = np.ones((Y.shape[0], 1))
-
-        assert isinstance(F, np.ndarray), "F must be a numpy array (or a formula string together with `data=`)"
-        assert F.ndim == 2, "F must be a 2D numpy array"
+        assert isinstance(Y, np.ndarray) and Y.ndim == 2, "Y (resolved from formula) must be a 2D numpy array"
+        assert isinstance(F, np.ndarray) and F.ndim == 2, "F (resolved from formula) must be a 2D numpy array"
         assert Y.shape[0] == F.shape[0], "Y and F must have the same number of rows"
 
         # type casting
@@ -108,25 +124,46 @@ class GWAS:
         self.beta_F0 = np.dot(self.A0i, self.FY)
         self.s20 = (self.YY - np.einsum("kp,kp->p", self.FY, self.beta_F0)) / self.df
 
-    def test_association(self, G: np.ndarray) -> None:
-        """Test association between phenotype and genotype matrix.
+    def test_association(self, data: HiData | anndata.AnnData) -> None:
+        """Test association between the phenotype and every variant in `data`.
 
-        Each column of G is tested independently from the others.
-        The test is performed using the likelihood ratio test (LRT) statistic.
-        The LRT statistic is computed as:
+        Each variant is a column of `data.G.X` (HiData) or `data.X` (AnnData), and
+        is tested independently of the others, one by one. The test is a likelihood
+        ratio test,
+
         .. math::
-            LRT = -df * log( marginal likelihood under H1 / marginal likelihood under H0 )
-        where s2 is the variance of the residuals of the model with the covariate and s20 is the variance of the residuals of the null model.
-        Uses the Woodbury Matrix Identity to invert the matrix in the LRT statistic.
-        Fit genotypes one-by-one.
+            LRT = -df * log( s2 / s20 )
+
+        where s2 is the residual variance of the model including the variant and s20
+        that of the null model. Uses the Woodbury matrix identity to avoid re-inverting
+        the design matrix for each variant. Variants are read and tested in blocks of
+        `block_size`, so a genome-wide matrix is never held in memory at once.
 
         Parameters
         ----------
-        G : (`N`, `S`) ndarray
-            inputs
+        data : HiData | anndata.AnnData
+            input data
         """
-        # type casting
-        G = ensure_float64_array(G)
+        rows, row_index = variant_rows(data, self._target_level)
+        if rows is not None and pd.Index(rows).has_duplicates:
+            raise ValueError(
+                "GWAS needs one row per donor, but some donors have several subgroup rows. "
+                "Subset the HiData to one subgroup per donor (for example one cell state), "
+                "or use StructLMM for repeated rows."
+            )
+        results = [
+            self._test_block(data, slice(i, i + self.block_size), rows, row_index)
+            for i in range(0, max(n_variants(data), 1), self.block_size)
+        ]
+        self.beta_F = np.concatenate([r[0] for r in results], axis=1)
+        self.beta_g, self.s2, self.lrt, self.pv = (np.concatenate([r[k] for r in results], axis=0) for k in range(1, 5))
+
+    def _test_block(self, data, columns: slice, rows, row_index):
+        """Test one block of variants; returns beta_F, beta_g, s2, lrt and pv for it."""
+        G = dense_variant_matrix(data, columns)
+        if rows is not None:
+            G = G[rows]
+        G = align_to_index(G, row_index, self._obs_index)
 
         # precompute products
         GY = np.dot(G.T, self.Y)
@@ -135,24 +172,24 @@ class GWAS:
 
         # Let us denote the inverse of Areml as
         # Ainv = [[A0i + m mt / n, m], [mT, n]]
-
         # Note that here there is a trick to avoid computing the inverse of the matrix Ainv every time, the Woodbury matrix identity is used.
         A0iFG = np.dot(self.A0i, FG)
         n = 1.0 / (GG - np.einsum("ij,ij->j", FG, A0iFG))
         M = -n * A0iFG
-        self.beta_F = self.beta_F0[:, None, :] + np.einsum("ks,sp->ksp", M, np.dot(M.T, self.FY)) / n[None, :, None]
-        self.beta_F += np.einsum("ks,sp->ksp", M, GY)
-        self.beta_g = np.einsum("ks,kp->sp", M, self.FY)
-        self.beta_g += n[:, None] * GY
+        beta_F = self.beta_F0[:, None, :] + np.einsum("ks,sp->ksp", M, np.dot(M.T, self.FY)) / n[None, :, None]
+        beta_F += np.einsum("ks,sp->ksp", M, GY)
+        beta_g = np.einsum("ks,kp->sp", M, self.FY)
+        beta_g += n[:, None] * GY
 
         # Compute variance of the alternative model based on the residuals
-        self.s2 = self.YY - np.einsum("kp,ksp->sp", self.FY, self.beta_F)
-        self.s2 -= GY * self.beta_g
-        self.s2 /= self.df
+        s2 = self.YY - np.einsum("kp,ksp->sp", self.FY, beta_F)
+        s2 -= GY * beta_g
+        s2 /= self.df
 
         # Perform the likelihood ratio test and compute p-values. The survival function of the chi2 distribution is used to compute the p-values (more numerically stable than the cumulative distribution function).
-        self.lrt = -self.df * np.log(self.s2 / self.s20)
-        self.pv = st.chi2(1).sf(self.lrt)
+        lrt = -self.df * np.log(s2 / self.s20)
+        pv = st.chi2(1).sf(lrt)
+        return beta_F, beta_g, s2, lrt, pv
 
     def getPv(
         self,

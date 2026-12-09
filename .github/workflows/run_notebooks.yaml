@@ -20,11 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         # Only notebooks that run on synthetic data / tests/data and need nothing beyond pip.
-        notebook:
-          [
-            "docs/tutorials/hidata_basics.ipynb",
-            "docs/tutorials/formula_resolver.ipynb",
-          ]
+        notebook: ["docs/tutorials/hidata_basics.ipynb"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

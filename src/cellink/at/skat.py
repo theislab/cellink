@@ -9,10 +9,8 @@ import scipy
 import scipy.stats as st
 
 from cellink._core import HiData
-from cellink.at.base_model import fetch_raw_slot, to_numpy
+from cellink.at.base_model import Missing, align_to_index, dense_variant_matrix, resolve_slots, to_numpy, variant_rows
 from cellink.at.utils import (
-    ArrayLike,
-    DataContainer,
     davies_pvalue,
     ensure_float64_array,
     xgower_factor_,
@@ -145,43 +143,74 @@ class Skat:
 
     def run_test(
         self,
-        data: DataContainer = None,
-        Y: ArrayLike | str | None = None,
-        X: ArrayLike | str | None = None,
-        target_level: Literal["group", "cell"] | None = None,
+        Y: str = None,
+        F: str | None = None,
+        *,
+        data: HiData | anndata.AnnData,
+        target_level: Literal["group", "subgroup"] | None = None,
+        missing: Missing = "raise",
     ) -> float:
-        """Run SKAT test for association between Y and X.
+        """Run the SKAT test for association between `Y` and the variants in `data`.
 
-        Uses the same `data=`/formula-string resolver as `GWAS` and `StructLMM`
-        (see `cellink.at.get_model_matrix`): `Y`/`X` can be a formula string or
-        bare column name resolved against a `HiData`, `AnnData`, or
-        `DataFrame` (e.g. `X="snp0 + snp1 + snp2"` for multiple variants).
+        The variant set is `data.G.X` for a `HiData` and `data.X` for an
+        `AnnData`; subset the object beforehand to test a region.
+
+        Parameters
+        ----------
+        Y : str
+            Phenotype: a formula string or bare column name resolved against `data`.
+        F : str, optional
+            Covariates, resolved against `data` with an intercept column kept.
+            If omitted, an intercept-only null model is used.
+        data : HiData or AnnData
+            Container `Y`/`F` are resolved against, and the source of the variants.
+        target_level : {"group", "subgroup"}, optional
+            Level `Y`/`F` are resolved at. Defaults to "group" for a `HiData`,
+            since SKAT's variants are group-level. ``"subgroup"`` needs at most one
+            subgroup per group.
+        missing : {"raise", "drop"}, optional
+            What to do with rows that have a missing value in `Y` or `F`: raise an
+            error (default) or leave them out.
+
+        Returns
+        -------
+        float
+            The SKAT p-value; NaN if no variant reaches `min_threshold` minor alleles or
+            more than `max_threshold` variants remain.
         """
-        # when data is None, Y and X must be provided as numpy arrays
-        if data is None:
-            assert isinstance(Y, np.ndarray), "If data is None, Y must be provided and be a numpy array"
-            assert isinstance(X, np.ndarray), "If data is None, X must be provided and be a numpy array"
-            return self._run_test(Y=Y, X=X)
-
-        assert isinstance(
-            data, pd.DataFrame | anndata.AnnData | HiData
-        ), "data must be a pandas DataFrame, anndata.AnnData or HiData"
+        assert isinstance(data, anndata.AnnData | HiData), "data must be an anndata.AnnData or a HiData"
         assert isinstance(Y, str), "Y must be a string"
-        assert isinstance(X, str), "X must be a string"
 
         # Skat's variants are always group-level; default to that for a HiData
         # rather than requiring every caller to pass target_level explicitly.
         if isinstance(data, HiData) and target_level is None:
             target_level = "group"
 
-        Y_arr = to_numpy(fetch_raw_slot(data, Y, "Y", target_level=target_level, add_intercept=False))
-        X_arr = to_numpy(fetch_raw_slot(data, X, "X", target_level=target_level, add_intercept=False))
-        return self._run_test(Y_arr, X_arr)
+        if isinstance(data, HiData) and target_level == "cell":
+            raise ValueError(
+                "Skat's variants are one row per donor; aggregate a cell-level phenotype to the "
+                'donors (Y="group_mean(<gene>)", target_level="group") instead.'
+            )
+        slots = resolve_slots(data, {"Y": (Y, False), "F": (F, True)}, target_level=target_level, missing=missing)
+        Y_df = slots["Y"]
+        Y_arr = to_numpy(Y_df)
+        F_arr = np.ones((Y_arr.shape[0], 1)) if F is None else to_numpy(slots["F"])
+        F_arr = ensure_float64_array(F_arr)
+
+        X_arr = dense_variant_matrix(data)
+        rows, row_index = variant_rows(data, target_level)
+        if rows is not None:
+            if pd.Index(rows).has_duplicates:
+                raise ValueError("Skat needs one row per donor, but some donors have several subgroup rows.")
+            X_arr = X_arr[rows]
+        X_arr = align_to_index(X_arr, row_index, None if Y_df.attrs.get("has_dummy_index", False) else Y_df.index)
+        return float(np.ravel(self._run_test(Y_arr, X_arr, F_arr))[0])
 
     def _run_test(
         self,
         Y: np.ndarray,
         X: np.ndarray,
+        F: np.ndarray,
     ) -> float:
         """
         Method to perform SKAT test.
@@ -195,6 +224,8 @@ class Skat:
         ----------
         Y : np.array
             Phenotype data
+        F : np.array
+            Covariates data
         X : np.array
             Genotype data
 
@@ -203,6 +234,9 @@ class Skat:
         float
             p-value of the SKAT test
         """
+        # count the minor allele, so the MAC threshold, the collapsed burden and the
+        # Beta(MAF) weights don't depend on which allele the dosage happens to count
+        X = np.where(X.mean(0) > 1.0, 2.0 - X, X)
         Ilow = X.sum(0) < self.min_threshold
 
         if (~Ilow).sum() == 0:
@@ -212,7 +246,7 @@ class Skat:
             _xlow = X[:, Ilow].sum(1)[:, None]
 
             if np.all(_xlow == 0):
-                logger.warning(f"There are no variants with a MAC < {self.min_threshold}.")
+                logger.info(f"There are no variants with a MAC < {self.min_threshold}; nothing to collapse.")
                 _Xskat = X[:, ~Ilow]
                 maf = 0.5 * _Xskat.mean(0)
             else:
@@ -227,4 +261,4 @@ class Skat:
                 _weights = st.beta.pdf(maf, self.a, self.b)
                 _Xskat = (_Xskat - _Xskat.mean(0)) * np.sqrt(_weights)
                 _Xskat = _Xskat / xgower_factor_(_Xskat)
-        return _skat_test(Y, _Xskat)
+        return _skat_test(Y, _Xskat, F)

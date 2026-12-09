@@ -69,7 +69,7 @@ def test_qq():
 
     test_df = pd.DataFrame(data, columns=["pv_adj", "group"])
 
-    fig = qq(test_df)
+    fig = qq(test_df, show=False)
     assert fig is not None
 
 
@@ -81,7 +81,7 @@ def test_manhattan():
             "pv_adj": [0.05, 0.01, 0.5, 1e-6, 0.2, 0.9],
         }
     )
-    fig = manhattan(data)
+    fig = manhattan(data, show=False)
     assert fig is not None
 
 
