@@ -35,6 +35,18 @@ def _find_custom_transforms(text: str, func_name: str) -> list[dict[str, str]]:
     return calls
 
 
+def _call_columns(inner_formula: str, df: pd.DataFrame) -> pd.DataFrame:
+    """The columns of the formula inside ``crepeat(...)`` or ``group_mean(...)`` etc.
+
+    They are coded as they would be next to an intercept: a categorical variable gets one
+    column per level except the first. One column per level would add up to the intercept of
+    the outer formula, so the model matrix would not have full rank.
+    """
+    from formulaic import Formula
+
+    return Formula(inner_formula).get_model_matrix(df).drop(columns="Intercept", errors="ignore")
+
+
 def _broadcast_to_rows(group_ids: pd.Series, column: pd.Series) -> np.ndarray:
     """Give every row (cell or subgroup) the value of its group, as ``crepeat()`` does."""
     # `.map()` on a Categorical group_id column (the common case, AnnData/scanpy obs
@@ -48,11 +60,9 @@ def _broadcast_to_rows(group_ids: pd.Series, column: pd.Series) -> np.ndarray:
 
 def _rewrite_crepeat(formula_str: str, group_df: pd.DataFrame, group_ids: pd.Series, final_df: pd.DataFrame) -> str:
     """Replace each ``crepeat(...)`` call by columns holding the group values per row."""
-    from formulaic import Formula
-
     for call in _find_custom_transforms(formula_str, "crepeat"):
         original_call_str, inner_formula = call["full"], call["inner"]
-        inner_matrix = Formula(f"{inner_formula} - 1").get_model_matrix(group_df)
+        inner_matrix = _call_columns(inner_formula, group_df)
         new_quoted_names = []
         for col in inner_matrix.columns:
             new_col_name = f"crepeat({col})"
@@ -194,7 +204,7 @@ def _hidata_model_matrix(hd: HiData, formula_str: str, target_level: str, parser
         # each function once: a second pass would re-wrap the calls it already rewrote
         for name in dict.fromkeys(name for name, _ in found):
             for call in _find_custom_transforms(formula_str, name):
-                inner_matrix = Formula(f"{call['inner']} - 1").get_model_matrix(inner_df)
+                inner_matrix = _call_columns(call["inner"], inner_df)
                 names = []
                 for col in inner_matrix.columns:
                     new_col = f"{name}({col})"

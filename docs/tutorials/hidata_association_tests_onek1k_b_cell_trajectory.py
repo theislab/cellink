@@ -33,7 +33,8 @@
 # the eQTL explains the risk signal. It also found that 333 of 1,988 B-cell eQTLs it tested
 # change along a naive-to-memory trajectory. We build such a trajectory, put one row per
 # donor and trajectory bin into the subgroup level, and test the eQTL in each bin with
-# `GWAS`, the whole window in each bin with `Skat`, and the change across bins with `StructLMM`.
+# `GWAS`, the change across bins with `StructLMM`, and the rare variants of the window in each
+# bin with `Skat`.
 
 # %% [markdown]
 # ## Load
@@ -149,7 +150,7 @@ fig, axes = plt.subplots(1, 2, figsize=(9.5, 4))
 for state, color in STATE_COLORS.items():
     is_state = hd.C.obs["cell_state"].to_numpy()[show] == state
     axes[0].scatter(*umap[show][is_state].T, s=0.3, c=color, label=state, rasterized=True)
-axes[0].legend(markerscale=12, frameon=False, fontsize=8, loc="lower left")
+axes[0].legend(markerscale=12, frameon=True, fontsize=8, loc="lower left")
 axes[0].set_title("Azimuth B-cell state", fontsize=10, loc="left")
 points = axes[1].scatter(*umap[show].T, s=0.3, c=trajectory[show], cmap="viridis", rasterized=True)
 fig.colorbar(points, ax=axes[1], fraction=0.04, label="trajectory (PC1)")
@@ -169,7 +170,10 @@ fig.tight_layout()
 #
 # The donor level `G` holds the genotypes within 100 kb of the *FCRL3* transcription start
 # site (Ensembl 105, GRCh38), with minor allele frequency at least 5%, together with each
-# donor's sex, age and *FCRL3* pseudobulk over all of that donor's B cells.
+# donor's sex, age and *FCRL3* pseudobulk over all of that donor's B cells. `GWAS` and
+# `StructLMM` test these common variants one at a time. The rare variants of the window, with
+# minor allele frequency below 5%, go into a second `HiData` with the same subgroups and
+# cells, for `Skat`.
 
 # %%
 FCRL3 = gene_id["FCRL3"]
@@ -213,18 +217,23 @@ genes = pd.read_csv(
 )
 chrom, tss = str(genes.loc[FCRL3, "chromosome"]), int(genes.loc[FCRL3, "phenotype_pos"])
 in_window = ((hd.G.var["chrom"].astype(str) == chrom) & hd.G.var["pos"].between(tss - WINDOW, tss + WINDOW)).to_numpy()
-G = hd.G[donors.index, in_window]
-dosage = G.X.compute() if hasattr(G.X, "compute") else G.X
+G_window = hd.G[donors.index, in_window]
+dosage = G_window.X.compute() if hasattr(G_window.X, "compute") else G_window.X
 dosage = np.asarray(dosage, dtype=float)
 frequency = dosage.mean(axis=0) / 2
-common = np.minimum(frequency, 1 - frequency) >= 0.05
-G = ad.AnnData(X=dosage[:, common], obs=donors[["sex", "age", "FCRL3_all"]], var=G.var.iloc[common].copy())
+maf = np.minimum(frequency, 1 - frequency)
+common, rare = maf >= 0.05, (maf > 0) & (maf < 0.05)
+obs = donors[["sex", "age", "FCRL3_all"]]
+G = ad.AnnData(X=dosage[:, common], obs=obs, var=G_window.var.iloc[common].copy())
+G_rare = ad.AnnData(X=dosage[:, rare], obs=obs, var=G_window.var.iloc[rare].copy())
 
 in_samples = cells["sample_id"].isin(samples.index).to_numpy()
 C = ad.AnnData(obs=cells.loc[in_samples, [group_id, "sample_id", "traj_bin"]], obsm={"X_umap": umap[in_samples]})
 hd_traj = HiData(
     G=G, S=samples.drop(columns=["library", "fcrl3_counts"]), C=C, group_id=group_id, subgroup_id="sample_id"
 )
+hd_rare = HiData(G=G_rare, S=hd_traj.S, C=hd_traj.C, group_id=group_id, subgroup_id="sample_id")
+print(f"{common.sum()} common and {rare.sum()} rare variants in the window")
 hd_traj
 
 # %% [markdown]
@@ -271,14 +280,18 @@ per_bin
 
 # %% [markdown]
 # The effect of each `a1` allele on *FCRL3* is largest at the naive end of the trajectory and
-# shrinks towards the memory end. The same estimate placed on every cell of its bin shows
-# where on the UMAP the eQTL is strong.
+# shrinks towards the memory end: a line fitted to the six estimates, weighted by their
+# standard errors, falls by 0.10 per bin. The same estimate placed on every cell of its bin
+# shows where on the UMAP the eQTL is strong.
 
 # %%
 fig, axes = plt.subplots(1, 2, figsize=(10, 3.8), gridspec_kw={"width_ratios": [1, 1.25]})
 x = np.arange(len(BINS))
 axes[0].errorbar(x, per_bin["beta"], yerr=1.96 * per_bin["se"], fmt="o", color="#2f5bea", capsize=3)
 axes[0].axhline(0, color="#9aa0ab", lw=1, ls="--")
+slope, intercept = np.polyfit(x, per_bin["beta"], 1, w=1 / per_bin["se"])
+axes[0].plot(x, intercept + slope * x, color="#2f5bea", lw=1.2, label=f"weighted linear fit, slope {slope:.3f} per bin")
+axes[0].legend(frameon=True, fontsize=8)
 axes[0].set_xticks(x, BINS)
 axes[0].set_xlabel("trajectory bin, naive to memory")
 axes[0].set_ylabel(f"effect of each {cis.loc[lead, 'a1']} allele\non FCRL3 log CPM (95% CI)")
@@ -347,6 +360,7 @@ print(f"{len(cis)} variants in {seconds:.1f} s, {seconds / len(cis) * 1000:.0f} 
 # %%
 fig, axes = plt.subplots(2, 1, figsize=(8, 4.6), sharex=True)
 mb = cis["pos"] / 1e6
+threshold = 0.05 / len(cis)
 for ax, column, label in [
     (axes[0], "p_eqtl", "eQTL, all B cells (GWAS)"),
     (axes[1], "p_gxe", "genotype x trajectory (StructLMM)"),
@@ -354,13 +368,15 @@ for ax, column, label in [
     ax.scatter(mb, -np.log10(cis[column]), s=8, color="#9aa0ab")
     ax.scatter(mb[lead], -np.log10(cis.loc[lead, column]), s=30, color="#2f5bea", label=f"lead variant {lead}")
     ax.axvline(tss / 1e6, color="#c8342b", lw=1, ls="--", label="FCRL3 TSS")
+    ax.axhline(-np.log10(threshold), color="#9a6700", lw=1, ls=":", label=f"p = 0.05 / {len(cis)} variants")
     ax.set_ylabel("-log10 p")
     ax.set_title(label, fontsize=10, loc="left")
-axes[0].legend(frameon=False, fontsize=8)
+axes[0].legend(frameon=True, fontsize=8)
 axes[1].set_xlabel(f"chromosome {chrom} position (Mb, GRCh38)")
 fig.tight_layout()
 
 # %% [markdown]
+# The dotted line marks p = 0.05 / 519, a Bonferroni threshold for the 519 variants tested.
 # The eQTL is strongest at the *FCRL3* transcription start site, and the lead variant is
 # also among the variants whose effect changes most along the trajectory; a few variants just
 # downstream of the start site have slightly smaller StructLMM p-values. The study tested its dynamic eQTLs with a linear mixed model per variant, with a
@@ -374,11 +390,12 @@ fig.tight_layout()
 # ## `Skat`: all variants of the window together
 #
 # `GWAS` tests one variant at a time. `Skat` tests whether a set of variants together
-# explains the phenotype, here all variants of the window, in each trajectory bin. It takes the
-# same inputs as `GWAS`, including the covariates `F`. By default each variant is weighted by
-# the Beta(1, 25) density at its minor allele frequency, which favours rare variants; variants
-# with a minor allele count below 10 are summed into one burden. `Skat(a=1, b=1)` gives every
-# variant the same weight.
+# explains the phenotype. It was designed for rare variants, which are too infrequent to test
+# one at a time, so here it tests the 161 rare variants of the window (minor allele frequency
+# below 5%) in each trajectory bin. It takes the same inputs as `GWAS`, including the
+# covariates `F`. By default each variant is weighted by the Beta(1, 25) density at its minor
+# allele frequency, which favours the rarest variants; variants with a minor allele count
+# below 10 are summed into one burden. `Skat(a=1, b=1)` gives every variant the same weight.
 
 # %%
 for column, skat in [("p_skat", Skat()), ("p_skat_flat", Skat(a=1, b=1))]:
@@ -386,7 +403,7 @@ for column, skat in [("p_skat", Skat()), ("p_skat_flat", Skat(a=1, b=1))]:
         skat.run_test(
             Y="FCRL3",
             F="crepeat(sex) + crepeat(age)",
-            data=hd_traj.filter_subgroups(f"traj_bin == '{b}'"),
+            data=hd_rare.filter_subgroups(f"traj_bin == '{b}'"),
             target_level="subgroup",
         )
         for b in BINS
@@ -394,8 +411,7 @@ for column, skat in [("p_skat", Skat()), ("p_skat_flat", Skat(a=1, b=1))]:
 per_bin[["n_donors", "p", "p_skat", "p_skat_flat"]]
 
 # %% [markdown]
-# With flat weights, `Skat` finds the window in the first bins (p = 3.8e-13 in T1, against
-# 1.5e-15 for the lead variant alone), and across bins its p-values follow those of the lead
-# variant. With the default weights the common lead variant gets almost no weight, and `Skat`
-# finds much less (p = 0.0036 in T1). Use the default weights for rare variants, as SKAT was
-# designed for, and flat weights or `GWAS` when common variants matter.
+# The rare variants are associated with *FCRL3* only at the naive end of the trajectory, in T1
+# (p = 0.014) and T2 (p = 0.0014), with either weighting; only T2 passes a correction for the
+# 12 tests (0.05 / 12 = 0.0042). The common lead variant alone gives p = 1.5e-15 in T1, so the
+# eQTL of *FCRL3* comes mainly from common variants.

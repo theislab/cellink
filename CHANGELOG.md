@@ -56,6 +56,11 @@ and this project adheres to [Semantic Versioning][].
 
 ### Fixed
 
+- A categorical variable inside `crepeat(...)` or `group_mean(...)` (and `group_max`, `group_median`, `group_first`)
+  is coded as it would be next to an intercept, for example `crepeat(sex[T.male])`. Before, it got one column per
+  level, which add up to the intercept, so the model matrix lost rank and `GWAS` returned wrong p-values with only an
+  ill-conditioned matrix warning.
+
 - cellink requires `formulaic>=1.2.2`, the first version that parses backtick-quoted names inside function calls.
 
 - `Skat` counts the minor allele of each variant before applying the minor allele count threshold, the collapsed
