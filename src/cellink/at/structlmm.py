@@ -1,14 +1,20 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import warnings
 
 import anndata
 import numpy as np
-import scipy.linalg as la
 from tqdm import tqdm
 
 from cellink._core import HiData
 from cellink.at._chi2_mixture import chi2_mixture_sf
+from cellink.at._null_model import (
+    CollinearCovariatesError,
+    ConstantPhenotypeError,
+    NullModel2KronSumLR,
+    qr_full_rank,
+    svd_reduce,
+)
 from cellink.at.base_model import (
     Level,
     Missing,
@@ -19,9 +25,6 @@ from cellink.at.base_model import (
     variant_rows,
 )
 from cellink.at.utils import compute_eigenvals, ensure_float64_array
-
-if TYPE_CHECKING:
-    from limix_core.gp import GP2KronSumLR
 
 __all__ = ["StructLMM"]
 
@@ -94,6 +97,9 @@ class StructLMM:
         self.y = y
         self.E = E
         self.F = F
+        qr_full_rank(F)  # reject linearly dependent covariates here, not once per variant
+        # SVD of E, shared by the null models of all variants
+        self._E_svd = svd_reduce(E)
 
         self._data = data
         self._target_level = target_level
@@ -119,52 +125,21 @@ class StructLMM:
         is copied to that donor's rows. Every variant gets its own exact score test,
         with the null model refitted with the variant's main effect.
 
+        A variant that is constant or collinear with the covariates gets p = NaN, with a
+        warning. A phenotype that is constant or fully explained by the covariates gives
+        p = 1, with a warning.
+
         Parameters
         ----------
         data : HiData or AnnData
             Source of the variants to test.
         """
-        # Validate and align the variants first, so bad input is rejected even
-        # without the optional limix-core backend.
         G = self._variants(data)
-
-        try:
-            from limix_core.covar import FreeFormCov  # noqa: F401
-            from limix_core.gp import GP2KronSumLR  # noqa: F401
-        except ImportError as e:
-            raise ImportError("StructLMM requires `limix-core`. Install it with:\n\n    pip install limix-core") from e
-
         iterator = range(G.shape[1])
         if self.verbose:
             iterator = tqdm(iterator, desc="StructLMM")
         self.pvs = np.array([self.single_interaction_test(G[:, [i]]) for i in iterator])
         return self.pvs
-
-    def _P(
-        self,
-        X: np.ndarray,
-        gp: GP2KronSumLR,
-    ) -> np.ndarray:
-        """
-        Compute the projection of X onto the null space of the mean model.
-
-        Parameters
-        ----------
-        X : np.ndarray
-            Input data to project.
-        gp : GP2KronSumLR
-            Gaussian process model.
-        """
-        # type casting
-        X = ensure_float64_array(X)
-
-        KiX = gp.covar.solve(X)
-        FtKiX = gp.mean.W.T.dot(KiX)
-        Areml_inv = la.inv(gp.mean.W.T.dot(gp.covar.solve(gp.mean.W)))
-        KiFAiFtKiX = gp.covar.solve(gp.mean.W.dot(Areml_inv.dot(FtKiX)))
-        #    KiFAiFtKiX = gp.covar.solve(gp.mean.W.dot(gp.Areml.solve(FtKiX)))
-        out = KiX - KiFAiFtKiX
-        return out
 
     def single_interaction_test(
         self,
@@ -177,24 +152,24 @@ class StructLMM:
         g : np.ndarray
             Genotype data for a single variant.
         """
-        try:
-            from limix_core.covar import FreeFormCov
-            from limix_core.gp import GP2KronSumLR
-        except ImportError as e:
-            raise ImportError("StructLMM requires `limix-core`. Install it with:\n\n    pip install limix-core") from e
-
         # type casting
         g = ensure_float64_array(g)
 
-        # fit exact null model
-        F1 = np.concatenate([self.F, g], 1)
-        gp = GP2KronSumLR(Y=self.y, Cn=FreeFormCov(1), G=self.E, F=F1, A=np.ones((1, 1)))
-        gp.covar.Cr.setCovariance(0.5 * np.ones((1, 1)))
-        gp.covar.Cn.setCovariance(0.5 * np.ones((1, 1)))
-        self.info_opt = gp.optimize(verbose=False)
+        # fit exact null model, with the variant's main effect
+        try:
+            null = NullModel2KronSumLR(self.y, np.concatenate([self.F, g], 1), US=self._E_svd)
+        except CollinearCovariatesError:
+            # F itself was checked in __init__, so the variant is constant or equals a covariate
+            warnings.warn("Variants that are constant or collinear with the covariates get p = NaN.", stacklevel=2)
+            return np.nan
+        except ConstantPhenotypeError:
+            # P y = 0, so the score is 0 and p = 1, as limix-core gave
+            warnings.warn("The phenotype is constant or fully explained by the covariates; p = 1.", stacklevel=2)
+            return 1.0
+        self.info_opt = null.info
 
         # make interaction test
-        PY = self._P(self.y, gp)
+        PY = null.P(self.y)
 
         # score statistics
         W = g * self.E
@@ -202,7 +177,7 @@ class StructLMM:
         Q = (WPY**2).sum()
 
         # eigenvalues
-        PW = self._P(W, gp)
+        PW = null.P(W)
         Lambda = W.T.dot(PW)
         lambdas = compute_eigenvals(Lambda)
         return chi2_mixture_sf(Q, lambdas)

@@ -1,30 +1,21 @@
 import logging
+import warnings
 from typing import Literal
 
 import anndata
 import numpy as np
 import numpy.linalg as la
 import pandas as pd
-import scipy
 import scipy.stats as st
 
 from cellink._core import HiData
 from cellink.at._chi2_mixture import chi2_mixture_sf
+from cellink.at._null_model import ConstantPhenotypeError, NullModel2KronSumLR
 from cellink.at.base_model import Missing, align_to_index, dense_variant_matrix, resolve_slots, to_numpy, variant_rows
 from cellink.at.utils import (
     ensure_float64_array,
     xgower_factor_,
 )
-
-
-def custom_getattr(name):
-    if name in scipy.__dict__:
-        return getattr(scipy, name)
-    return getattr(np, name)
-
-
-scipy.__getattr__ = custom_getattr
-
 
 __all__ = ["Skat"]
 
@@ -51,66 +42,45 @@ def _skat_test(
 
     Returns
     -------
-    float
-        p-value of the SKAT test
+    np.ndarray
+        p-value of the SKAT test, shape (1, 1)
     dict
-        additional information about the fit of the null model
+        With `return_info`: the REML variances of the null model, ``s2r`` (random intercept)
+        and ``s2n`` (noise), and its REML value ``LML``.
+
+    A phenotype that is constant or fully explained by the covariates gives p = 1, with a
+    warning.
 
     Notes
     -----
-    This method uses a Gaussian process to fit the null model and compute the skat test statistic.
+    The null model ``y ~ N(F b, s2r 1 1^T + s2n I)`` is fitted by REML with
+    `cellink.at._null_model.NullModel2KronSumLR`, derived from limix-core.
     """
-    try:
-        from limix_core.covar import FreeFormCov
-        from limix_core.gp import GP2KronSumLR
-    except ImportError as e:
-        raise ImportError("Skat requires `limix-core`. Install it with:\n\n    pip install limix-core") from e
+    # type casting
+    y = ensure_float64_array(y).reshape(-1, 1)
+    X = ensure_float64_array(X)
+    X = X.reshape(X.shape[0], -1)
+    F = np.ones([X.shape[0], 1]) if F is None else ensure_float64_array(F)
 
     # fit exact null model
-    E = np.ones([X.shape[0], 1])
-    if F is None:
-        F = np.ones([X.shape[0], 1])
+    try:
+        null = NullModel2KronSumLR(y, F, np.ones([X.shape[0], 1]))
+    except ConstantPhenotypeError:
+        # P y = 0, so the score is 0 and p = 1, as limix-core gave
+        warnings.warn("The phenotype is constant or fully explained by the covariates; p = 1.", stacklevel=2)
+        info = {"s2r": np.nan, "s2n": 0.0, "LML": np.nan}
+        return (np.array([[1.0]]), info) if return_info else np.array([[1.0]])
 
-    # type casting
-    y = ensure_float64_array(y)
-    X = ensure_float64_array(X)
-    F = ensure_float64_array(F)
-
-    gp = GP2KronSumLR(Y=y, Cn=FreeFormCov(1), G=E, F=F, A=np.ones((1, 1)))
-    gp.covar.Cr.setCovariance(1e-9 * np.ones((1, 1)))
-    gp.covar.Cn.setCovariance(np.ones((1, 1)))
-    info_opt = gp.optimize(verbose=False)
-
-    def _P(
-        X: np.ndarray,
-        gp: np.ndarray,
-    ) -> np.ndarray:
-        """
-        Computes the projection matrix P.
-
-        For mathematical details, see the supplementary method of the paper (Lippert et al. 2014):
-        https://doi.org/10.1093/bioinformatics/btu504
-        """
-        KiX = gp.covar.solve(X)
-        FtKiX = gp.mean.W.T.dot(KiX)
-        Areml_inv = la.inv(gp.mean.W.T.dot(gp.covar.solve(gp.mean.W)))
-        KiFAiFtKiX = gp.covar.solve(gp.mean.W.dot(Areml_inv.dot(FtKiX)))
-        out = KiX - KiFAiFtKiX
-        return out
-
-    # make interaction test
-    PY = _P(y, gp)
-    # score statistics
-    XPY = X.T.dot(PY)
+    # score statistic
+    XPY = X.T.dot(null.P(y))
     Q = (XPY**2).sum()
 
     # eigenvalues
-    PX = _P(X, gp)
-    Lambda = X.T.dot(PX)
+    Lambda = X.T.dot(null.P(X))
     lambdas = la.eigvalsh(Lambda)
     pv = chi2_mixture_sf(Q, lambdas)
     if return_info:
-        return np.array([[pv]]), info_opt
+        return np.array([[pv]]), null.info
     return np.array([[pv]])
 
 

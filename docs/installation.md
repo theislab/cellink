@@ -30,7 +30,6 @@ pip install "cellink-tools[pgen,datasets]"
 |---|---|
 | `pgen` | Reading PLINK 2 files into Zarr (`io.stream_pgen_to_zarr`) and writing them (`io.to_pgen`), via `pgenlib` |
 | `datasets` | PLINK 1 (`io.read_plink`) and VCF Zarr genotype I/O and the built-in dataset loaders (via `sgkit`/`bio2zarr`) |
-| `at` | The formula-string resolver (`cellink.at.GWAS`), `StructLMM`, and `Skat` |
 | `rvat` | Rare-variant association tooling |
 | `scooby` | Scooby/Borzoi sequence-model variant-effect scoring; scooby itself is installed from GitHub (see below) |
 | `scdrs` | Genotype-free cell-type disease relevance scoring (scDRS) |

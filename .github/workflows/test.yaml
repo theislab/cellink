@@ -57,7 +57,7 @@ jobs:
           python -m pip install --upgrade pip uv
       - name: Install dependencies
         run: |
-          uv pip install --system --resolution ${{ matrix.resolution }} ".[at,datasets,pgen,dev,test]"
+          uv pip install --system --resolution ${{ matrix.resolution }} ".[datasets,pgen,dev,test]"
       - name: Show installed versions
         run: |
           uv pip list --system
