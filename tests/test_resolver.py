@@ -18,6 +18,12 @@ from cellink.at.structlmm import StructLMM
 @pytest.fixture
 def hd():
     data = HiData(G=sim_gdata(), C=sim_adata(), group_id="donor_id")
+    # `sim_gdata` is unseeded, and with 10 groups a SNP is often monomorphic: it is then
+    # collinear with the intercept, so its GWAS p-value is NaN or roundoff noise depending
+    # on the BLAS. Make every SNP vary so the tests check the resolver, not the draw.
+    X = np.asarray(data.G.X).copy()
+    X[0], X[1] = 0, 2
+    data.G.X = X
     rng = np.random.default_rng(0)
     data.G.obs["age"] = rng.integers(20, 60, data.G.n_obs).astype(float)
     data.G.obs["phenotype"] = rng.standard_normal(data.G.n_obs)
@@ -133,12 +139,6 @@ def test_gwas_data_equals_raw_numpy():
 
 def test_gwas_hidata_formula_runs(hd):
     """GWAS against a HiData with formula strings runs end to end and gives finite p-values."""
-    # `sim_gdata` is unseeded, and with 10 groups a SNP is often monomorphic: it is then
-    # collinear with the intercept, so its p-value is NaN or roundoff noise depending on
-    # the BLAS. Force every SNP to vary so the test checks the resolver, not the draw.
-    X = np.asarray(hd.G.X).copy()
-    X[0], X[1] = 0, 2
-    hd.G.X = X
     gwas = GWAS(Y="phenotype", F="age", data=hd, target_level="group")
     gwas.test_association(hd)
     pv = gwas.getPv()
