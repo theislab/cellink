@@ -311,10 +311,8 @@ def test_structlmm_missing_limix_core_raises_helpful_error(monkeypatch, hd):
     s = StructLMM(y="phenotype", E="gpc1", F="age", data=hd, target_level="group")
 
     _block_module(monkeypatch, "limix_core")
-    # exact=True keeps this on the limix-core path; the approximate path would fail on
-    # limix-lmm instead, which is neither installed nor declared in pyproject.toml
     with pytest.raises(ImportError, match="pip install limix-core"):
-        s.interaction_test(hd, exact=True)
+        s.interaction_test(hd)
 
 
 def test_base_model_run_smoke():

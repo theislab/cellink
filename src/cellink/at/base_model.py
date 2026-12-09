@@ -9,28 +9,43 @@ import numpy as np
 import pandas as pd
 import scipy.sparse
 
+from cellink._core import HiData
 from cellink.at.require import SlotRequirement
 from cellink.at.resolver import get_model_matrix
 from cellink.at.utils import ensure_float64_array
 
-__all__ = ["BaseModel", "align_to_index", "fetch_raw_slot", "observation_index", "to_numpy", "variant_matrix"]
+__all__ = [
+    "BaseModel",
+    "align_to_index",
+    "fetch_raw_slot",
+    "level_index",
+    "observation_index",
+    "resolve_slots",
+    "to_numpy",
+    "variant_matrix",
+    "variant_rows",
+]
+
+Level = Literal["group", "subgroup", "cell"]
+Missing = Literal["raise", "drop"]
 
 
-def variant_matrix(data) -> np.ndarray:
+def variant_matrix(data, columns: slice | None = None) -> np.ndarray:
     """The dense ``(n_obs, n_variants)`` matrix an association test reads from `data`.
 
     `.X` may be sparse (a supported AnnData representation) or dask-backed (what
     `read_sgkit_zarr` produces), neither of which `np.asarray` can cast, so both are
-    materialised here rather than at each call site.
+    materialised here rather than at each call site. Pass `columns` to materialise
+    only a block of variants.
     """
-    from cellink._core import HiData
-
     if not isinstance(data, anndata.AnnData | HiData):
         raise TypeError(
             f"expected a HiData or AnnData, got {type(data).__name__}. "
             "Wrap a derived matrix in an AnnData before testing it."
         )
     X = data.G.X if isinstance(data, HiData) else data.X
+    if columns is not None:
+        X = X[:, columns]
     if scipy.sparse.issparse(X):
         X = X.toarray()
     elif hasattr(X, "compute"):  # dask, e.g. from read_sgkit_zarr
@@ -38,36 +53,80 @@ def variant_matrix(data) -> np.ndarray:
     return ensure_float64_array(X)
 
 
+def n_variants(data) -> int:
+    """Number of variants (columns of the variant matrix) in `data`."""
+    return data.G.n_vars if isinstance(data, HiData) else data.n_vars
+
+
 def observation_index(data) -> pd.Index | None:
     """The observation names of the axis a variant matrix is indexed by."""
-    from cellink._core import HiData
-
     if isinstance(data, HiData):
         return data.G.obs_names
     return getattr(data, "obs_names", None)
 
 
-def align_to_index(values: np.ndarray, index, fitted_index, slot: str = "variants") -> np.ndarray:
-    """Reorder `values` so its rows match the observations the model was fitted on.
+def level_index(data, target_level: Level | None) -> pd.Index | None:
+    """The row names a slot resolved at `target_level` has before any row is dropped."""
+    if isinstance(data, HiData):
+        if target_level == "cell":
+            return data.C.obs_names
+        if target_level == "subgroup":
+            return _subgroup_level(data).obs_names
+        return data.obs_names
+    return getattr(data, "obs_names", None)
 
-    Same observations in a different order are reordered; anything else raises, since
-    testing a differently-populated matrix against the fitted null silently produces
-    plausible but wrong statistics.
+
+def _subgroup_level(data: HiData) -> anndata.AnnData:
+    if data.S is None:
+        raise ValueError("target_level='subgroup' needs a HiData with a subgroup level (`hd.S`).")
+    return data.levels["subgroup"]
+
+
+def variant_rows(data, target_level: Level | None) -> tuple[np.ndarray | None, pd.Index | None]:
+    """Map each phenotype row at `target_level` to its row of the variant matrix.
+
+    Variants are one row per group (donor). A cell- or subgroup-level phenotype has
+    several rows per group, and each of them gets its group's genotype, the same
+    expansion `crepeat()` performs in a formula. Returns the row indexer (``None``
+    when the rows are the groups themselves) and the names of the phenotype rows.
+    """
+    if not isinstance(data, HiData) or target_level in (None, "group"):
+        return None, observation_index(data)
+    if target_level == "cell":
+        group_ids, names = data.C.obs[data.group_id], data.C.obs_names
+    else:
+        level = _subgroup_level(data)
+        group_ids, names = level.obs[data.group_id], level.obs_names
+    if isinstance(group_ids.dtype, pd.CategoricalDtype):
+        group_ids = group_ids.astype(group_ids.cat.categories.dtype)
+    rows = data.G.obs_names.get_indexer(pd.Index(group_ids.astype(str)))
+    if (rows < 0).any():
+        raise ValueError(f"{int((rows < 0).sum())} {target_level} rows belong to a group missing from `hd.G`.")
+    return rows, names
+
+
+def align_to_index(values: np.ndarray, index, fitted_index, slot: str = "variants") -> np.ndarray:
+    """Select and reorder the rows of `values` so they match the observations the model was fitted on.
+
+    `values` may cover more observations than the model (for example when rows with
+    missing values were dropped); they are selected by name. If either index is
+    unknown, `values` is returned as it is. An observation the model was fitted on
+    but `values` lacks raises, since testing a differently-populated matrix against
+    the fitted null silently produces plausible but wrong statistics.
     """
     if fitted_index is None or index is None:
-        if values.shape[0] != len(fitted_index or ()):
-            pass  # nothing to check against
         return values
     if index.equals(fitted_index):
         return values
-    missing = fitted_index.difference(index)
-    if len(missing) or len(index) != len(fitted_index):
+    rows = index.get_indexer(fitted_index) if index.is_unique else np.full(len(fitted_index), -1)
+    if (rows < 0).any():
+        missing = fitted_index[rows < 0]
         raise ValueError(
             f"{slot} cover {len(index)} observations, but the model was fitted on "
             f"{len(fitted_index)} ({len(missing)} of them missing, e.g. {list(missing[:3])}). "
             "Subset both to the same observations before testing."
         )
-    return values[index.get_indexer(fitted_index)]
+    return values[rows]
 
 
 def to_numpy(raw) -> np.ndarray:
@@ -84,7 +143,7 @@ def fetch_raw_slot(
     obj,
     slot: str,
     *,
-    target_level: Literal["group", "cell"] | None = None,
+    target_level: Level | None = None,
     add_intercept: bool = False,
 ):
     """Resolve one slot's value against ``data``, returning a DataFrame with a dummy-index flag.
@@ -121,6 +180,59 @@ def fetch_raw_slot(
     raise TypeError(f"Cannot fetch slot '{slot}' from {obj!r} (expected ndarray, Series, DataFrame, or str)")
 
 
+def resolve_slots(
+    data,
+    slots: dict[str, tuple[object, bool]],
+    *,
+    target_level: Level | None = None,
+    missing: Missing = "raise",
+) -> dict[str, pd.DataFrame]:
+    """Resolve several slots against `data` and treat missing values the same way in all of them.
+
+    `slots` maps a slot name to ``(spec, add_intercept)``; a ``None`` spec is skipped.
+    A row with a missing value in any slot is reported (``missing="raise"``, the
+    default) or removed from every slot (``missing="drop"``), so the slots keep the
+    same rows in the same order.
+    """
+    if missing not in ("raise", "drop"):
+        raise ValueError(f"missing must be 'raise' or 'drop', got {missing!r}")
+    raws = {
+        name: fetch_raw_slot(data, spec, name, target_level=target_level, add_intercept=add_intercept)
+        for name, (spec, add_intercept) in slots.items()
+        if spec is not None
+    }
+    expected = level_index(data, target_level) if isinstance(data, HiData | anndata.AnnData) else None
+    lacking = {}
+    for name, df in raws.items():
+        if df.attrs["has_dummy_index"]:
+            nan = np.asarray(pd.isna(df)).any(axis=1)
+            if nan.any():
+                lacking[name] = int(nan.sum())
+        elif expected is not None:
+            gone = expected.difference(df.index)
+            if len(gone):
+                lacking[name] = len(gone)
+    if not lacking:
+        return raws
+    detail = ", ".join(f"{name}: {n}" for name, n in lacking.items())
+    if missing == "raise":
+        raise ValueError(
+            f"missing values in {detail} rows. Remove those rows from the data, "
+            "or pass missing='drop' to test only the rows that are complete in every slot."
+        )
+    if expected is None or any(df.attrs["has_dummy_index"] for df in raws.values()):
+        raise ValueError("missing='drop' needs every slot resolved from `data`, so rows can be matched by name.")
+    keep = expected
+    for df in raws.values():
+        keep = keep.intersection(df.index, sort=False)
+    out = {}
+    for name, df in raws.items():
+        kept = pd.DataFrame(df).loc[keep]
+        kept.attrs["has_dummy_index"] = False
+        out[name] = kept
+    return out
+
+
 class BaseModel(ABC):
     """Base class for cellink.at models that fetch every required slot in one ``run()`` call."""
 
@@ -128,7 +240,7 @@ class BaseModel(ABC):
     slot_requirements: dict[str, Sequence[SlotRequirement]] = {}
     add_intercept_slots: list[str] = []
 
-    def __init__(self, *, data=None, target_level: Literal["group", "cell"] | None = None, **specs) -> None:
+    def __init__(self, *, data=None, target_level: Level | None = None, **specs) -> None:
         self.data = data
         self._specs = specs
         self.target_level = target_level

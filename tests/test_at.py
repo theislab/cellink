@@ -285,7 +285,7 @@ def test_run_burden_test_resolves_from_anndata():
     assert set(rdf.columns) >= {"burden_gene", "egene", "weight_col", "pv", "beta", "betaste", "lrt"}
 
 
-def _structlmm_donordata(seed=0, n_groups=40, n_snps=4):
+def _structlmm_hidata(seed=0, n_groups=40, n_snps=4):
     """A HiData with a cell-level phenotype and a cell-state factor to use as E."""
     from cellink import HiData
     from cellink._core.dummy_data import sim_adata
@@ -306,14 +306,14 @@ def test_structlmm_cell_level_resolves_e_from_formula():
     pytest.importorskip("chiscore", reason="StructLMM needs chiscore")
     from cellink.at.structlmm import StructLMM
 
-    dd = _structlmm_donordata()
+    dd = _structlmm_hidata()
     slmm = StructLMM(y="expr", E="celltype - 1", F="crepeat(sex)", data=dd, target_level="cell")
 
     assert slmm.y.shape == (dd.C.n_obs, 1)
     assert slmm.E.shape[0] == dd.C.n_obs and slmm.E.shape[1] > 1  # one column per cell state
     assert slmm.F.shape == (dd.C.n_obs, 2)  # intercept + crepeat(sex)
 
-    pvs = slmm.interaction_test(dd, exact=True)
+    pvs = slmm.interaction_test(dd)
     assert pvs.shape == (dd.G.n_vars,)
     assert np.all(np.isfinite(pvs)) and np.all((pvs >= 0) & (pvs <= 1))
 
@@ -326,7 +326,7 @@ def test_structlmm_broadcasts_donor_variants_to_cells():
     from cellink.at.resolver import get_model_matrix
     from cellink.at.structlmm import StructLMM
 
-    dd = _structlmm_donordata(seed=1)
+    dd = _structlmm_hidata(seed=1)
     slmm = StructLMM(y="expr", E="celltype - 1", data=dd, target_level="cell")
 
     # what the class does internally, against what the resolver's crepeat produces
@@ -351,7 +351,7 @@ def test_structlmm_donor_level_with_anndata():
     gdata.obs["env"] = rng.standard_normal(gdata.n_obs)
 
     slmm = StructLMM(y="pheno", E="env", data=gdata)
-    pvs = slmm.interaction_test(gdata, exact=True)
+    pvs = slmm.interaction_test(gdata)
     assert pvs.shape == (gdata.n_vars,)
     assert np.all(np.isfinite(pvs))
 
@@ -422,11 +422,11 @@ def test_structlmm_realigns_reordered_observations():
     gdata.obs["env"] = rng.standard_normal(gdata.n_obs)
 
     slmm = StructLMM(y="pheno", E="env", data=gdata)
-    aligned = slmm.interaction_test(gdata, exact=True)
+    aligned = slmm.interaction_test(gdata)
 
     shuffled = gdata[rng.permutation(gdata.obs_names)].copy()
     slmm = StructLMM(y="pheno", E="env", data=gdata)
-    np.testing.assert_allclose(slmm.interaction_test(shuffled, exact=True), aligned, rtol=1e-10)
+    np.testing.assert_allclose(slmm.interaction_test(shuffled), aligned, rtol=1e-10)
 
 
 def _sparse_and_dense_anndata(seed=0, n_groups=200, n_snps=6):
@@ -471,8 +471,8 @@ def test_models_accept_sparse_x():
         from cellink.at.structlmm import StructLMM
 
         np.testing.assert_allclose(
-            StructLMM(y="pheno", E="env", data=sparse_a).interaction_test(sparse_a, exact=True),
-            StructLMM(y="pheno", E="env", data=dense_a).interaction_test(dense_a, exact=True),
+            StructLMM(y="pheno", E="env", data=sparse_a).interaction_test(sparse_a),
+            StructLMM(y="pheno", E="env", data=dense_a).interaction_test(dense_a),
         )
 
 
