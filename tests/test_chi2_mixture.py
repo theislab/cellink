@@ -19,7 +19,7 @@ def _assert_close(p, p_exact, context=""):
         assert abs(p - p_exact) <= 1e-12, (context, p, p_exact)
         return
     rel = 1e-8 if p_exact >= 1e-3 else 1e-5 if p_exact >= SADDLEPOINT_BELOW else 0.25
-    assert p == pytest.approx(p_exact, rel=rel), (context, p, p_exact)
+    assert p == pytest.approx(p_exact, rel=rel, abs=0.0), (context, p, p_exact)
 
 
 def _paired_sf(q, mu):
@@ -41,7 +41,7 @@ def _q_for(target, sf, lo=1e-6, hi=1e4):
 @pytest.mark.parametrize("n_weights", [1, 3, 10])
 def test_equal_weights_match_chi2(target, n_weights):
     q = stats.chi2.isf(target, n_weights) * 2.5
-    assert chi2_mixture_sf(q, np.full(n_weights, 2.5)) == pytest.approx(target, rel=1e-10)
+    assert chi2_mixture_sf(q, np.full(n_weights, 2.5)) == pytest.approx(target, rel=1e-10, abs=0.0)
 
 
 @pytest.mark.parametrize("target", TARGETS)
@@ -63,6 +63,28 @@ def test_matches_ruben_series_reference():
     for row in reference.itertuples():
         lambdas = np.array(row.lambdas.split(), dtype=float)
         _assert_close(chi2_mixture_sf(row.q, lambdas), row.p_exact, (row.family, row.q))
+
+
+@pytest.mark.parametrize(
+    "n_weights, q, p_exact",
+    [
+        (2000, 1500.0, 0.4955755751496734),
+        (2000, 1650.0, 0.0012841546199969165),
+        (2000, 1800.0, 2.6505005065560487e-09),
+        (5000, 3750.0, 0.4972017554661487),
+        (5000, 4125.0, 9.826506669424484e-07),
+        (5000, 4500.0, 1.4936256386610686e-20),
+    ],
+)
+def test_high_rank_kernel(n_weights, q, p_exact):
+    """Thousands of comparable weights, as in Skat with up to 5000 variants.
+
+    QUADPACK's QAWF used to fail on the tail of Imhof's integral here and return 1.8e308 for both
+    pieces, which cancelled to p = 0.5 at every q. The exact values are Ruben's series in float64
+    (positive terms, truncation bounded) and agree to 5e-14 with an exact Laplace inversion along a
+    contour through the saddlepoint.
+    """
+    _assert_close(chi2_mixture_sf(q, np.linspace(1.0, 0.5, n_weights)), p_exact, (n_weights, q))
 
 
 @pytest.mark.parametrize("lambdas", [[1.0, 0.5], [0.6448, 0.5182, 0.2300], list(np.geomspace(1, 1e-3, 20))])
@@ -87,7 +109,7 @@ def test_rank_deficient_kernel():
     assert (np.abs(duplicated) < 1e-8 * duplicated.max()).sum() >= 15
     single = 2 * np.linalg.eigvalsh(A.T @ A)
     for q in [1.0, single.sum(), 3 * single.sum()]:
-        assert chi2_mixture_sf(q, duplicated) == pytest.approx(chi2_mixture_sf(q, single), rel=1e-9)
+        assert chi2_mixture_sf(q, duplicated) == pytest.approx(chi2_mixture_sf(q, single), rel=1e-9, abs=0.0)
 
 
 def test_null_p_values_are_uniform():
@@ -107,7 +129,9 @@ def test_edge_cases():
     assert np.isnan(chi2_mixture_sf(1.0, np.array([])))
     assert np.isnan(chi2_mixture_sf(np.nan, lambdas))
     # zero weights and round-off negatives from an eigen-decomposition don't change the result
-    assert chi2_mixture_sf(4.0, [2.0, 1.0, 0.0, -1e-9]) == pytest.approx(chi2_mixture_sf(4.0, lambdas), rel=1e-12)
+    assert chi2_mixture_sf(4.0, [2.0, 1.0, 0.0, -1e-9]) == pytest.approx(
+        chi2_mixture_sf(4.0, lambdas), rel=1e-12, abs=0.0
+    )
     # a one-element array is accepted as the statistic, as Skat passes it
     assert chi2_mixture_sf(np.array([4.0]), lambdas) == chi2_mixture_sf(4.0, lambdas)
     with pytest.raises(ValueError, match="non-negative"):
