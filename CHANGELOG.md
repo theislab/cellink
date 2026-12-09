@@ -56,7 +56,7 @@ and this project adheres to [Semantic Versioning][].
 
 ### Fixed
 
-- The `at` extra requires `formulaic>=1.2.2`, the first version that parses backtick-quoted names inside function calls.
+- cellink requires `formulaic>=1.2.2`, the first version that parses backtick-quoted names inside function calls.
 
 - `Skat` counts the minor allele of each variant before applying the minor allele count threshold, the collapsed
   burden and the Beta(MAF; 1, 25) weights. Before, it used the frequency of the counted allele, so a variant whose
@@ -64,6 +64,8 @@ and this project adheres to [Semantic Versioning][].
 
 ### Removed
 
+- The `at` extra. `formulaic`, the only package left in it, is now a core dependency, so `cellink.at` (`GWAS`,
+  `StructLMM`, `Skat`) works after `pip install cellink-tools`.
 - `limix-core` from the `at` and `rvat` extras, with `six` and `setuptools<82`, which it imported without declaring.
   It is now in the `test` extra, to compare cellink's null model against.
 - The patch of `scipy.__getattr__` that `import cellink` applied for `limix-core`. It made `scipy.signal`, `scipy.io`

@@ -35,7 +35,7 @@ jobs:
         run: pip install uv
 
       - name: Install cellink and notebook dependencies
-        run: uv pip install --system ".[at,pgen,datasets]" nbconvert ipykernel
+        run: uv pip install --system ".[pgen,datasets]" nbconvert ipykernel
 
       - name: Run ${{ matrix.notebook }}
         run: jupyter nbconvert --to notebook --execute ${{ matrix.notebook }}

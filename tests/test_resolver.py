@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import sys
-
 import anndata as ad
 import numpy as np
 import pandas as pd
@@ -275,25 +273,6 @@ def test_get_model_matrix_dataframe_rejects_group_agg():
         get_model_matrix(df, "group_mean(y) - 1")
     with pytest.raises(ValueError, match="not applicable for a pandas DataFrame"):
         get_model_matrix(df, "crepeat(y) - 1")
-
-
-def test_get_model_matrix_missing_formulaic_raises_helpful_error(monkeypatch):
-    _block_module(monkeypatch, "formulaic")
-    df = pd.DataFrame({"y": np.arange(5.0)})
-    with pytest.raises(ImportError, match=r"cellink-tools\[at\]"):
-        get_model_matrix(df, "y - 1")
-
-
-def _block_module(monkeypatch, name):
-    """Simulate `name` being uninstalled, including any of its submodules already cached from earlier tests.
-
-    Blanking only already-cached submodules isn't enough: if `name` itself was never imported by
-    an earlier test, it isn't in `sys.modules` yet either, so that lookup finds nothing to patch and
-    silently becomes a no-op, letting the real import through. Always blank `name` itself too.
-    """
-    monkeypatch.setitem(sys.modules, name, None)
-    for mod_name in [m for m in sys.modules if m.startswith(f"{name}.")]:
-        monkeypatch.setitem(sys.modules, mod_name, None)
 
 
 def test_base_model_run_smoke():
