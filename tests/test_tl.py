@@ -205,3 +205,18 @@ def test_add_vep_annos_numeric_columns_are_float(gdata, sample_vep_annos, tmp_pa
     assert annos["CADD_RAW"].isna().sum() == 1
     assert annos["PolyPhen"].notna().any() and annos["PolyPhen"].isna().any()
     assert not pd.api.types.is_numeric_dtype(annos["IMPACT"])
+
+
+def test_add_vep_annos_keeps_file_order(gdata, sample_vep_annos):
+    # rows and columns follow the file, so the table is the same in every Python process
+    annos = add_vep_annos_to_gdata(vep_anno_file=sample_vep_annos, gdata=gdata, dummy_consequence=False).uns[
+        f"{AAnn.name_prefix}_{AAnn.vep}"
+    ]
+    header = next(line for line in Path(sample_vep_annos).read_text().splitlines() if not line.startswith("##"))
+    file_cols = [
+        c for c in header.split("\t")[1:] if c not in ["Gene", "Feature", "Allele", "Feature_type", "Location"]
+    ]
+    assert list(annos.columns) == file_cols
+    lines = Path(sample_vep_annos).read_text().splitlines()
+    file_ids = [line.split("\t")[0] for line in lines if not line.startswith("#")]
+    assert list(annos.index.get_level_values(AAnn.index)) == [i for i in file_ids if i in gdata.var.index]

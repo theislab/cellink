@@ -452,9 +452,8 @@ def _prep_vep_annos(
 
     logger.info(f"Annotation columns: {list(annos.columns)}")
 
-    # subset to make processing faster
-    vars_to_keep = list(set(annos[AAnn.index]).intersection(gdata.var.index))
-    annos = annos.set_index(AAnn.index).loc[vars_to_keep].reset_index()
+    # subset to make processing faster; keep the row order of the file
+    annos = annos[annos[AAnn.index].isin(gdata.var.index)].reset_index(drop=True)
 
     # Replace missing values and split the variant identifier into individual columns
     annos.replace("-", np.nan, inplace=True)
@@ -462,9 +461,8 @@ def _prep_vep_annos(
     # Verify that unique identifier cols are chosen correctly
     assert len(annos[unique_identifier_cols].drop_duplicates()) == len(annos)
 
-    # Determine columns to keep
-    columns_to_keep = set(unique_identifier_cols).union(set(annos.columns)) - set(cols_to_drop)
-    anno_cols = set(columns_to_keep) - set(unique_identifier_cols)
+    # Determine columns to keep, in the column order of the file
+    anno_cols = [c for c in annos.columns if c not in unique_identifier_cols and c not in cols_to_drop]
 
     # Define column order
     col_order = [*unique_identifier_cols, *anno_cols]
@@ -473,7 +471,7 @@ def _prep_vep_annos(
     if dummy_consequence:
         dummies = annos["Consequence"].str.get_dummies(",").add_prefix("Consequence_")
         dummy_cols = dummies.columns
-        anno_cols = anno_cols - {"Consequence"}
+        anno_cols = [c for c in anno_cols if c != "Consequence"]
         col_order = [*unique_identifier_cols, *dummy_cols, *anno_cols]
         annos[dummy_cols] = dummies
     else:
