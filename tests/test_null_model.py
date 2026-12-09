@@ -77,14 +77,16 @@ def _assert_score_tests_close(P0, P1, y, W, rtol):
 FIT_RTOL = 1e-4
 
 
-def _assert_matches_limix(limix_core, y, F, G, W, init=STRUCTLMM_INIT, lml_rtol=1e-10, same_rtol=1e-8):
+def _assert_matches_limix(
+    limix_core, y, F, G, W, init=STRUCTLMM_INIT, lml_rtol=1e-10, same_rtol=1e-8, fit_rtol=FIT_RTOL
+):
     """Compare with limix-core, at the same variances and after fitting.
 
     At cellink's REML variances, limix-core gives the same REML value (to `lml_rtol`) and
     the same W^T P W, score and p-value (to `same_rtol`). Fitted by limix-core from `init`, its
     REML value is not better than cellink's. Where it is worse by more than 1e-6, limix-core
     stopped early or in a worse minimum; it is then refitted from cellink's variances. The
-    score tests of that fit agree with cellink's to `FIT_RTOL`.
+    score tests of that fit agree with cellink's to `fit_rtol`.
     """
     null = NullModel2KronSumLR(y, F, G)
     same = _limix_at(limix_core, y, F, G, null.s2r, null.s2n)
@@ -97,7 +99,7 @@ def _assert_matches_limix(limix_core, y, F, G, W, init=STRUCTLMM_INIT, lml_rtol=
     if gp.LML() > null.LML + max(1e-6, tol):
         gp = _fit_limix(limix_core, y, F, G, (max(null.s2r, 1e-9), null.s2n - 1e-4))
         assert abs(gp.LML() - null.LML) <= max(1e-6, tol)
-    _assert_score_tests_close(lambda X: _P_limix(gp, X), null.P, y, W, rtol=FIT_RTOL)
+    _assert_score_tests_close(lambda X: _P_limix(gp, X), null.P, y, W, rtol=fit_rtol)
     return null, gp
 
 
@@ -259,6 +261,22 @@ def test_collinear_covariates_raise_before_the_scan():
         StructLMM(y="pheno", E="env", F="a + b", data=adata)
 
 
+def test_skat_accepts_1d_phenotype_and_variant():
+    """A 1-D y or a single 1-D variant gives the same p-value as the (n, 1) column."""
+    rng = np.random.default_rng(19)
+    n = 300
+    X = rng.binomial(2, 0.3, (n, 5)).astype(float)
+    F = np.c_[np.ones(n), rng.normal(size=n)]
+    y = rng.normal(size=n)
+    p = _skat_test(y[:, None], X, F)[0, 0]
+    assert 0.01 < p < 0.99
+    assert _skat_test(y, X, F)[0, 0] == pytest.approx(p, rel=1e-12)
+    assert _skat_test(pd.Series(y), X, F)[0, 0] == pytest.approx(p, rel=1e-12)
+    assert _skat_test(y, X[:, 0], F)[0, 0] == pytest.approx(_skat_test(y[:, None], X[:, [0]], F)[0, 0], rel=1e-12)
+    null = NullModel2KronSumLR(y, F, np.ones((n, 1)))
+    np.testing.assert_allclose(null.P(y), null.P(y[:, None])[:, 0], rtol=1e-12)
+
+
 def test_fit_info():
     rng = np.random.default_rng(17)
     n = 200
@@ -348,9 +366,10 @@ def test_matches_limix_with_collinear_covariates(limix_core):
     assert la.cond(F) > 1e6
     W = rng.binomial(2, 0.3, (n, 1)) * E
     # limix-core inverts F^T K^-1 F (condition number 1e12) and loses up to 3e-4 (relative) in
-    # its REML value, W^T P W (which isn't even symmetric) and the score; cellink's match a
-    # dense computation on the QR factor of F to 1e-8
-    null, _ = _assert_matches_limix(limix_core, y, F, E, W, lml_rtol=2e-5, same_rtol=1e-3)
+    # its REML value, W^T P W (which isn't even symmetric) and the score, depending on the BLAS
+    # (2.5e-4 in the score on CI's Python 3.12); cellink's match a dense computation on the QR
+    # factor of F to 1e-8
+    null, _ = _assert_matches_limix(limix_core, y, F, E, W, lml_rtol=2e-5, same_rtol=1e-3, fit_rtol=1e-3)
     np.testing.assert_allclose(null.LML, _dense_lml(y, F, E, null.s2r, null.s2n), rtol=1e-10)
     Ki = la.inv(null.s2r * E @ E.T + null.s2n * np.eye(n))
     Q, _ = la.qr(F)

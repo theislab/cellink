@@ -57,8 +57,9 @@ def _skat_test(
     `cellink.at._null_model.NullModel2KronSumLR`, derived from limix-core.
     """
     # type casting
-    y = ensure_float64_array(y)
+    y = ensure_float64_array(y).reshape(-1, 1)
     X = ensure_float64_array(X)
+    X = X.reshape(X.shape[0], -1)
     F = np.ones([X.shape[0], 1]) if F is None else ensure_float64_array(F)
 
     # fit exact null model

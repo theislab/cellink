@@ -202,9 +202,14 @@ class NullModel2KronSumLR:
         self.s2r = self.delta * self.s2n
 
     def solve(self, X: np.ndarray) -> np.ndarray:
-        """Return ``K^-1 X`` with ``K = s2r G G^T + s2n I`` (Woodbury identity on the SVD of ``G``)."""
-        UX = self.U.T @ X
-        return (X - self.U @ UX + self.U @ (self._D(self.delta)[:, None] * UX)) / self.s2n
+        """Return ``K^-1 X`` with ``K = s2r G G^T + s2n I`` (Woodbury identity on the SVD of ``G``).
+
+        `X` has shape (n,) or (n, m); the result has the same shape.
+        """
+        X = np.asarray(X, dtype=float)
+        X2 = X.reshape(self.n, -1)
+        UX = self.U.T @ X2
+        return ((X2 - self.U @ UX + self.U @ (self._D(self.delta)[:, None] * UX)) / self.s2n).reshape(X.shape)
 
     def P(self, X: np.ndarray) -> np.ndarray:
         """Return ``P X``, with the REML projection ``P = K^-1 - K^-1 F Areml^-1 F^T K^-1``.
@@ -212,8 +217,10 @@ class NullModel2KronSumLR:
         For the mathematical details see the supplementary methods of Lippert et al. (2014),
         https://doi.org/10.1093/bioinformatics/btu504.
         """
-        KiX = self.solve(X)
-        return KiX - self._KiQ @ la.solve(self._AremlQ, self._KiQ.T @ X)
+        X = np.asarray(X, dtype=float)
+        X2 = X.reshape(self.n, -1)
+        PX = self.solve(X2) - self._KiQ @ la.solve(self._AremlQ, self._KiQ.T @ X2)
+        return PX.reshape(X.shape)
 
     @property
     def info(self) -> dict:
