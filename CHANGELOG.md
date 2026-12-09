@@ -8,6 +8,33 @@ and this project adheres to [Semantic Versioning][].
 [keep a changelog]: https://keepachangelog.com/en/1.0.0/
 [semantic versioning]: https://semver.org/spec/v2.0.0.html
 
+## [Unreleased]
+
+### Added
+
+- `Skat.run_test` takes covariates `F`, resolved against `data` like `Y`.
+- `target_level="subgroup"` in `at.get_model_matrix`, `at.GWAS`, `at.Skat.run_test` and `at.StructLMM` for a
+  `HiData` with a subgroup level (`hd.S`): a formula reads the subgroup table, and `crepeat(x)` gives every subgroup
+  the value of its group. `StructLMM` copies each donor's genotypes to that donor's subgroups. `GWAS` and `Skat`
+  need at most one subgroup per donor.
+- `missing="drop"` in `at.GWAS`, `at.Skat.run_test` and `at.StructLMM` leaves out rows with a missing value in the
+  phenotype, covariates or environments. The default, `missing="raise"`, raises an error that says how many rows of
+  each input are missing.
+- `block_size` in `at.GWAS` (default 10,000): `test_association` reads and tests the variants in blocks of this size.
+
+### Changed
+
+- `at.GWAS`, `at.Skat` and `at.StructLMM` take only a `HiData` or an `AnnData` (`data=`); phenotype, covariates and
+  environments are formula strings resolved against it, and the variants are `data.G.X` (`HiData`) or `data.X`
+  (`AnnData`). Arrays are no longer accepted.
+- Variants are matched to the fitted rows by name, so the object passed to `test_association` or
+  `interaction_test` may hold more rows than the model was fitted on.
+
+### Removed
+
+- `exact` in `StructLMM.interaction_test`, with the approximate path that needed `limix-lmm`. Every variant gets
+  the exact score test.
+
 ## [0.3.0]
 
 Imputed dosages are kept, or called with a PLINK-style hard-call threshold. Records with several ALT alleles are split

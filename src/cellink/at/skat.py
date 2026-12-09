@@ -4,11 +4,12 @@ from typing import Literal
 import anndata
 import numpy as np
 import numpy.linalg as la
+import pandas as pd
 import scipy
 import scipy.stats as st
 
 from cellink._core import HiData
-from cellink.at.base_model import fetch_raw_slot, to_numpy, variant_matrix
+from cellink.at.base_model import Missing, align_to_index, resolve_slots, to_numpy, variant_matrix, variant_rows
 from cellink.at.utils import (
     davies_pvalue,
     ensure_float64_array,
@@ -146,7 +147,8 @@ class Skat:
         F: str | None = None,
         *,
         data: HiData | anndata.AnnData,
-        target_level: Literal["group", "cell"] | None = None,
+        target_level: Literal["group", "subgroup"] | None = None,
+        missing: Missing = "raise",
     ) -> float:
         """Run the SKAT test for association between `Y` and the variants in `data`.
 
@@ -162,9 +164,13 @@ class Skat:
             If omitted, an intercept-only null model is used.
         data : HiData or AnnData
             Container `Y`/`F` are resolved against, and the source of the variants.
-        target_level : {"group", "cell"}, optional
+        target_level : {"group", "subgroup"}, optional
             Level `Y`/`F` are resolved at. Defaults to "group" for a `HiData`,
-            since SKAT's variants are group-level.
+            since SKAT's variants are group-level. ``"subgroup"`` needs at most one
+            subgroup per group.
+        missing : {"raise", "drop"}, optional
+            What to do with rows that have a missing value in `Y` or `F`: raise an
+            error (default) or leave them out.
         """
         assert isinstance(data, anndata.AnnData | HiData), "data must be an anndata.AnnData or a HiData"
         assert isinstance(Y, str), "Y must be a string"
@@ -174,14 +180,24 @@ class Skat:
         if isinstance(data, HiData) and target_level is None:
             target_level = "group"
 
-        Y_arr = to_numpy(fetch_raw_slot(data, Y, "Y", target_level=target_level, add_intercept=False))
-        if F is None:
-            F_arr = np.ones((Y_arr.shape[0], 1))
-        else:
-            F_arr = to_numpy(fetch_raw_slot(data, F, "F", target_level=target_level, add_intercept=True))
+        if isinstance(data, HiData) and target_level == "cell":
+            raise ValueError(
+                "Skat's variants are one row per donor; aggregate a cell-level phenotype to the "
+                'donors (Y="group_mean(<gene>)", target_level="group") instead.'
+            )
+        slots = resolve_slots(data, {"Y": (Y, False), "F": (F, True)}, target_level=target_level, missing=missing)
+        Y_df = slots["Y"]
+        Y_arr = to_numpy(Y_df)
+        F_arr = np.ones((Y_arr.shape[0], 1)) if F is None else to_numpy(slots["F"])
         F_arr = ensure_float64_array(F_arr)
 
         X_arr = variant_matrix(data)
+        rows, row_index = variant_rows(data, target_level)
+        if rows is not None:
+            if pd.Index(rows).has_duplicates:
+                raise ValueError("Skat needs one row per donor, but some donors have several subgroup rows.")
+            X_arr = X_arr[rows]
+        X_arr = align_to_index(X_arr, row_index, None if Y_df.attrs.get("has_dummy_index", False) else Y_df.index)
         return self._run_test(Y_arr, X_arr, F_arr)
 
     def _run_test(

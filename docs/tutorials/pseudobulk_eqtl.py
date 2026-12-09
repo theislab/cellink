@@ -153,6 +153,16 @@ def run_pseudobulk_eqtl():
             )
             F[:, 2:] = column_normalize(F[:, 2:])
             F = F.astype(np.float64)
+            # GWAS reads Y and the covariates by name from an AnnData, so give the columns names
+            n_g = hd_celltype.G.obsm["gPCs"].shape[1]
+            covariates = pd.DataFrame(
+                F[:, 1:],
+                index=hd_celltype.G.obs_names,
+                columns=["sex", "age"]
+                + [f"gPC{i}" for i in range(1, n_g + 1)]
+                + [f"ePC{i}" for i in range(1, F.shape[1] - 2 - n_g)],
+            )
+            F_formula = " + ".join(covariates.columns)
 
             for chrom in tqdm(list(range(1, 23))[::-1]):
                 print(chrom)
@@ -183,8 +193,9 @@ def run_pseudobulk_eqtl():
                     G = _G.X.astype(np.float64)
 
                     if G.shape[1] > 0:
-                        gwas = GWAS(Y, F)
-                        gwas.process(G)
+                        window = ad.AnnData(X=G, obs=covariates.assign(y=Y.ravel()), var=_G.var)
+                        gwas = GWAS(Y="y", F=F_formula, data=window)
+                        gwas.test_association(window)
 
                         snp_idx = gwas.getPv().argmin()
 
@@ -200,8 +211,8 @@ def run_pseudobulk_eqtl():
                             "betaste": _get_top_snp(gwas.getBetaSNPste()),
                             "lrt": _get_top_snp(gwas.getLRT()),
                         }
-                        Gt0 = np.random.permutation(G[:, [snp_idx]])
-                        gwas.process(Gt0)
+                        permuted = ad.AnnData(X=np.random.permutation(G[:, [snp_idx]]), obs=window.obs)
+                        gwas.test_association(permuted)
                         rdict["pv0"] = gwas.getPv().item()
 
                         results.append(rdict)

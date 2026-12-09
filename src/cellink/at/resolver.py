@@ -35,10 +35,38 @@ def _find_custom_transforms(text: str, func_name: str) -> list[dict[str, str]]:
     return calls
 
 
+def _broadcast_to_rows(group_ids: pd.Series, column: pd.Series) -> np.ndarray:
+    """Give every row (cell or subgroup) the value of its group, as ``crepeat()`` does."""
+    # `.map()` on a Categorical group_id column (the common case, AnnData/scanpy obs
+    # columns are routinely Categorical) inherits Categorical dtype on the result,
+    # which formulaic then one-hot encodes instead of treating as the numeric column
+    # it actually is. Force plain values through to avoid that.
+    if isinstance(group_ids.dtype, pd.CategoricalDtype):
+        group_ids = group_ids.astype(group_ids.cat.categories.dtype)
+    return np.asarray(group_ids.map(column).to_numpy(), dtype=column.to_numpy().dtype)
+
+
+def _rewrite_crepeat(formula_str: str, group_df: pd.DataFrame, group_ids: pd.Series, final_df: pd.DataFrame) -> str:
+    """Replace each ``crepeat(...)`` call by columns holding the group values per row."""
+    from formulaic import Formula
+
+    for call in _find_custom_transforms(formula_str, "crepeat"):
+        original_call_str, inner_formula = call["full"], call["inner"]
+        inner_matrix = Formula(f"{inner_formula} - 1").get_model_matrix(group_df)
+        new_quoted_names = []
+        for col in inner_matrix.columns:
+            new_col_name = f"crepeat({col})"
+            new_quoted_names.append(f"`{new_col_name}`")
+            if new_col_name not in final_df:
+                final_df[new_col_name] = _broadcast_to_rows(group_ids, inner_matrix[col])
+        formula_str = formula_str.replace(original_call_str, f"({' + '.join(new_quoted_names)})")
+    return formula_str
+
+
 def get_model_matrix(
     data: HiData | ad.AnnData | pd.DataFrame,
     formula_str: str,
-    target_level: Literal["group", "cell"] | None = None,
+    target_level: Literal["group", "subgroup", "cell"] | None = None,
 ) -> pd.DataFrame:
     """Resolve a formula and build a model matrix from a HiData, AnnData, or DataFrame object.
 
@@ -50,8 +78,10 @@ def get_model_matrix(
         The formulaic formula string. Group/cell-aggregation functions
         (``group_mean``, ``group_max``, ``group_median``, ``group_first``, ``crepeat``) are only
         valid when ``data`` is a :class:`~cellink._core.HiData`.
-    target_level : "group" | "cell" | None, optional
-        The target data level. Required only when ``data`` is a HiData.
+    target_level : "group" | "subgroup" | "cell" | None, optional
+        The target data level. Required only when ``data`` is a HiData. At the
+        ``"subgroup"`` level (a HiData with ``hd.S``) a formula reads the subgroup
+        table, and ``crepeat(x)`` gives every subgroup the value of its group.
 
     Returns
     -------
@@ -79,8 +109,10 @@ def get_model_matrix(
 
     if isinstance(data, HiData):
         hd = data
-        if target_level is None:
-            raise ValueError("`target_level` must be 'group' or 'cell' when using a HiData object.")
+        if target_level not in ("group", "subgroup", "cell"):
+            raise ValueError("`target_level` must be 'group', 'subgroup' or 'cell' when using a HiData object.")
+        if target_level == "subgroup":
+            return _subgroup_model_matrix(hd, formula_str, parser, GROUP_AGG_FUNCS, CUSTOM_TRANSFORMS)
 
         if target_level == "group" and "crepeat(" in formula_str:
             raise ValueError("Cannot use 'crepeat()' in a group-level formula.")
@@ -118,26 +150,7 @@ def get_model_matrix(
                     rewritten_formula = rewritten_formula.replace(original_call_str, f"({replacement_str})")
         else:  # cell
             final_df = pd.DataFrame(index=hd.C.obs_names)
-            for call in _find_custom_transforms(rewritten_formula, "crepeat"):
-                original_call_str, inner_formula = call["full"], call["inner"]
-                inner_matrix = Formula(f"{inner_formula} - 1").get_model_matrix(group_df)
-                new_quoted_names = []
-                for col in inner_matrix.columns:
-                    new_col_name = f"crepeat({col})"
-                    new_quoted_names.append(f"`{new_col_name}`")
-                    if new_col_name not in final_df:
-                        # `.map()` on a Categorical group_id column (the common case,
-                        # AnnData/scanpy obs columns are routinely Categorical) inherits
-                        # Categorical dtype on the result, which formulaic then one-hot
-                        # encodes instead of treating as the numeric column it actually
-                        # is. Force plain values through to avoid that.
-                        group_ids = hd.C.obs[hd.group_id]
-                        if isinstance(group_ids.dtype, pd.CategoricalDtype):
-                            group_ids = group_ids.astype(group_ids.cat.categories.dtype)
-                        expanded_series = group_ids.map(inner_matrix[col])
-                        final_df[new_col_name] = np.asarray(expanded_series.to_numpy(), dtype=inner_matrix[col].to_numpy().dtype)
-                replacement_str = " + ".join(new_quoted_names)
-                rewritten_formula = rewritten_formula.replace(original_call_str, f"({replacement_str})")
+            rewritten_formula = _rewrite_crepeat(rewritten_formula, group_df, hd.C.obs[hd.group_id], final_df)
 
         final_df = final_df.join(group_df if target_level == "group" else cell_df)
 
@@ -164,3 +177,28 @@ def get_model_matrix(
         raise TypeError(f"Input data must be a HiData, AnnData, or DataFrame object, not {type(data)}")
 
     return Formula(rewritten_formula, _parser=parser).get_model_matrix(final_df)
+
+
+def _subgroup_model_matrix(hd: HiData, formula_str: str, parser, group_agg_funcs, custom_transforms) -> pd.DataFrame:
+    """Model matrix with one row per subgroup: subgroup variables as they are, group variables via ``crepeat()``."""
+    from formulaic import Formula
+
+    if hd.S is None:
+        raise ValueError("target_level='subgroup' needs a HiData with a subgroup level (`hd.S`).")
+    if any(f"{fname}(" in formula_str for fname in group_agg_funcs):
+        raise ValueError("Group aggregation functions (e.g., group_mean) cannot be used in a subgroup-level formula.")
+    sub = hd.levels["subgroup"]
+    calls = _find_custom_transforms(formula_str, "crepeat")
+    group_keys = set().union(*(Formula(c["inner"]).required_variables for c in calls)) if calls else set()
+    formula = Formula(formula_str, _parser=parser)
+    sub_keys = formula.required_variables - set(custom_transforms) - group_keys
+
+    sub_vars = [fetch_slot(hd, k, adatas=("S",)) for k in sorted(sub_keys)]
+    group_vars = [fetch_slot(hd, k, adatas=("G",)) for k in sorted(group_keys)]
+    sub_df = pd.concat(sub_vars, axis=1) if sub_vars else pd.DataFrame(index=sub.obs_names)
+    group_df = pd.concat(group_vars, axis=1) if group_vars else pd.DataFrame(index=hd.obs_names)
+
+    final_df = pd.DataFrame(index=sub.obs_names)
+    rewritten = _rewrite_crepeat(formula_str, group_df, sub.obs[hd.group_id], final_df)
+    final_df = final_df.join(sub_df)
+    return Formula(rewritten, _parser=parser).get_model_matrix(final_df)
