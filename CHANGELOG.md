@@ -105,7 +105,8 @@ variants" describes both.
   (`"split"`, the default), dropped with a warning (`"drop"`) or rejected (`"error"`).
 - `docs/tutorials/data/variant_annotation/variants_vep_annotated_reduced.txt.gz`: the VEP 112 annotations of the
   burden testing tutorial's variants, reduced to the columns the tutorial uses, so the tutorial runs without the full
-  annotation file.
+  annotation file. Its `CADD_RAW` scores are not covered by the cellink license: they are free for non-commercial use
+  only (see the `README.md` next to the file).
 
 ### Changed
 
