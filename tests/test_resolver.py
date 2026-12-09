@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sys
 
+import anndata as ad
 import numpy as np
 import pandas as pd
 import pytest
@@ -330,3 +331,67 @@ def test_base_model_run_smoke():
     Y, F = _DummyModel(data=df).run(Y="y", F="cov1")
     assert Y.shape == (5, 1)
     assert F.shape == (5, 2)
+
+
+@pytest.fixture
+def hd_both():
+    """A HiData whose G and C tables both hold `ncounts`, as after `hd.aggregate(obs=[...], add_to_obs=True)`."""
+    rng = np.random.default_rng(0)
+    donors = [f"D{i}" for i in range(6)]
+    G = ad.AnnData(
+        np.zeros((6, 2)),
+        obs=pd.DataFrame({"age": rng.uniform(20, 80, 6), "ncounts": rng.uniform(size=6)}, index=donors),
+    )
+    G.obsm["gPCs"] = pd.DataFrame(rng.normal(size=(6, 3)), index=donors, columns=["gPCs_1", "gPCs_2", "gPCs_3"])
+    obs = pd.DataFrame(
+        {"donor_id": pd.Categorical(np.repeat(donors, 5)), "ncounts": rng.poisson(1000, 30).astype(float)},
+        index=[f"c{i}" for i in range(30)],
+    )
+    C = ad.AnnData(rng.poisson(2, (30, 2)).astype(float), obs=obs, var=pd.DataFrame(index=["FCRL3", "HLA-A"]))
+    return HiData(G=G, C=C, group_id="donor_id")
+
+
+def test_each_level_reads_its_own_table(hd_both):
+    """A name in both G and C is read from the table of the target level, not reported as ambiguous."""
+    X = get_model_matrix(hd_both, "ncounts + age", target_level="group")
+    np.testing.assert_allclose(X["ncounts"], hd_both.G.obs["ncounts"])
+    X = get_model_matrix(hd_both, "ncounts + crepeat(ncounts)", target_level="cell")
+    np.testing.assert_allclose(X["ncounts"], hd_both.C.obs["ncounts"])
+    np.testing.assert_allclose(
+        X["crepeat(ncounts)"], hd_both.C.obs["donor_id"].map(hd_both.G.obs["ncounts"]).astype(float)
+    )
+    X = get_model_matrix(hd_both, "group_mean(ncounts)", target_level="group")
+    np.testing.assert_allclose(
+        X["group_mean(ncounts)"], hd_both.C.obs.groupby("donor_id", observed=True)["ncounts"].mean()
+    )
+
+
+def test_wrong_table_names_the_function_to_use(hd_both):
+    with pytest.raises(KeyError, match=r"use group_mean\(FCRL3\)"):
+        get_model_matrix(hd_both, "FCRL3", target_level="group")
+    with pytest.raises(KeyError, match=r"use crepeat\(age\)"):
+        get_model_matrix(hd_both, "age", target_level="cell")
+
+
+def test_obsm_table_expands_to_its_columns(hd_both):
+    X = get_model_matrix(hd_both, "age + gPCs", target_level="group")
+    assert list(X.columns) == ["Intercept", "age", "gPCs_1", "gPCs_2", "gPCs_3"]
+    X = get_model_matrix(hd_both, "crepeat(gPCs)", target_level="cell")
+    assert list(X.columns) == ["Intercept", "crepeat(gPCs_1)", "crepeat(gPCs_2)", "crepeat(gPCs_3)"]
+    X = get_model_matrix(hd_both.G, "gPCs - 1")
+    np.testing.assert_allclose(X.to_numpy(), hd_both.G.obsm["gPCs"].to_numpy())
+
+
+def test_stateful_transforms_and_intercept_only():
+    """formulaic doesn't list the arguments of scale() etc. as required variables; they are fetched anyway."""
+    adata = ad.AnnData(np.zeros((5, 1)), obs=pd.DataFrame({"age": [20.0, 30, 40, 50, 60]}, index=list("abcde")))
+    X = get_model_matrix(adata, "scale(age)")
+    np.testing.assert_allclose(X["scale(age)"].mean(), 0, atol=1e-12)
+    assert list(get_model_matrix(adata, "1").columns) == ["Intercept"]
+
+
+def test_names_with_dashes_need_backticks(hd_both):
+    X = get_model_matrix(hd_both, "group_mean(`HLA-A`)", target_level="group")
+    assert "group_mean(HLA-A)" in X.columns
+    with pytest.raises(KeyError, match="backticks: `HLA-A`"):
+        get_model_matrix(hd_both, "group_mean(HLA-A)", target_level="group")

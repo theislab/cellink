@@ -22,7 +22,7 @@ __all__ = [
     "observation_index",
     "resolve_slots",
     "to_numpy",
-    "variant_matrix",
+    "dense_variant_matrix",
     "variant_rows",
 ]
 
@@ -30,13 +30,13 @@ Level = Literal["group", "subgroup", "cell"]
 Missing = Literal["raise", "drop"]
 
 
-def variant_matrix(data, columns: slice | None = None) -> np.ndarray:
-    """The dense ``(n_obs, n_variants)`` matrix an association test reads from `data`.
+def dense_variant_matrix(data, columns: slice | None = None) -> np.ndarray:
+    """Load the variants of `data` into memory as a dense float64 ``(n_obs, n_variants)`` array.
 
-    `.X` may be sparse (a supported AnnData representation) or dask-backed (what
-    `read_sgkit_zarr` produces), neither of which `np.asarray` can cast, so both are
-    materialised here rather than at each call site. Pass `columns` to materialise
-    only a block of variants.
+    The variants are ``data.G.X`` for a `HiData` and ``data.X`` for an `AnnData`. A sparse
+    matrix is densified (``.toarray()``) and a dask array, as `read_sgkit_zarr` returns, is
+    computed, so the result takes ``8 * n_obs * n_variants`` bytes. Pass `columns` to load
+    only a block of variants; `GWAS` does this in blocks of `block_size`.
     """
     if not isinstance(data, anndata.AnnData | HiData):
         raise TypeError(

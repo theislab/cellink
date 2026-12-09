@@ -273,6 +273,7 @@ def test_stream_pgen_hard_call_threshold(tmp_path, encoding, threshold):
 
 
 def test_stream_pgen_rejects_bad_options(tmp_path):
+    pytest.importorskip("pgenlib")
     from cellink.io import stream_pgen_to_zarr
 
     pgen = str(DATA / "simulated_genotype_calls.pgen")

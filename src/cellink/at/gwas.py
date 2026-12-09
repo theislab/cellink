@@ -11,10 +11,10 @@ from cellink.at.base_model import (
     Level,
     Missing,
     align_to_index,
+    dense_variant_matrix,
     n_variants,
     resolve_slots,
     to_numpy,
-    variant_matrix,
     variant_rows,
 )
 from cellink.at.utils import ensure_float64_array
@@ -160,7 +160,7 @@ class GWAS:
 
     def _test_block(self, data, columns: slice, rows, row_index):
         """Test one block of variants; returns beta_F, beta_g, s2, lrt and pv for it."""
-        G = variant_matrix(data, columns)
+        G = dense_variant_matrix(data, columns)
         if rows is not None:
             G = G[rows]
         G = align_to_index(G, row_index, self._obs_index)
