@@ -389,7 +389,8 @@ def run_vep(
 
 
 def _change_col_dtype(annos):
-    cols_to_replace = list(annos.dtypes[annos.dtypes == "object"].index)
+    # pandas < 3 reads text columns as object, pandas >= 3 as the str dtype
+    cols_to_replace = [c for c in annos.columns if annos[c].dtype == object or pd.api.types.is_string_dtype(annos[c])]
     logger.info(f"Changing dtype of categorical columns {cols_to_replace}")
     for col in cols_to_replace:
         try:

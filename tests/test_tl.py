@@ -178,3 +178,30 @@ def test_subset_genomic_region_without_variants_returns_empty_copy():
     out = subset_genomic_region(ad.AnnData(X=np.zeros((3, 0)), var=var), "1", 0, 100)
     assert out.n_vars == 0
     assert not out.is_view
+
+
+def test_add_vep_annos_numeric_columns_are_float(gdata, sample_vep_annos, tmp_path):
+    # pandas >= 3 reads text columns as the str dtype instead of object; numeric
+    # annotation columns that contain "-" must still be converted to float
+    lines = Path(sample_vep_annos).read_text().splitlines()
+    rows = []
+    n_data = 0
+    for line in lines:
+        if line.startswith("##"):
+            rows.append(line)
+        elif line.startswith("#"):
+            rows.append(f"{line}\tCADD_RAW")
+        else:
+            rows.append(f"{line}\t{'-' if n_data == 1 else 0.5 * n_data}")
+            n_data += 1
+    vep_file = tmp_path / "vep_with_cadd.txt"
+    vep_file.write_text("\n".join(rows) + "\n")
+
+    add_vep_annos_to_gdata(vep_anno_file=vep_file, gdata=gdata, dummy_consequence=True)
+    annos = gdata.uns[f"{AAnn.name_prefix}_{AAnn.vep}"]
+
+    for col in ["CADD_RAW", "PolyPhen"]:
+        assert pd.api.types.is_float_dtype(annos[col]), f"{col} has dtype {annos[col].dtype}"
+    assert annos["CADD_RAW"].isna().sum() == 1
+    assert annos["PolyPhen"].notna().any() and annos["PolyPhen"].isna().any()
+    assert not pd.api.types.is_numeric_dtype(annos["IMPACT"])
