@@ -207,6 +207,20 @@ def test_add_vep_annos_numeric_columns_are_float(gdata, sample_vep_annos, tmp_pa
     assert not pd.api.types.is_numeric_dtype(annos["IMPACT"])
 
 
+def test_add_vep_annos_reads_gzipped_file(sample_vep_annos, tmp_path):
+    import gzip
+
+    vep_gz = tmp_path / "test_variants_vep_annotated.txt.gz"
+    with gzip.open(vep_gz, "wt") as f:
+        f.write(Path(sample_vep_annos).read_text())
+
+    from_txt = add_vep_annos_to_gdata(vep_anno_file=sample_vep_annos, gdata=sim_gdata(), dummy_consequence=True)
+    from_gz = add_vep_annos_to_gdata(vep_anno_file=vep_gz, gdata=sim_gdata(), dummy_consequence=True)
+
+    slot_name = f"{AAnn.name_prefix}_{AAnn.vep}"
+    pd.testing.assert_frame_equal(from_txt.uns[slot_name], from_gz.uns[slot_name])
+
+
 def test_add_vep_annos_keeps_file_order(gdata, sample_vep_annos):
     # rows and columns follow the file, so the table is the same in every Python process
     annos = add_vep_annos_to_gdata(vep_anno_file=sample_vep_annos, gdata=gdata, dummy_consequence=False).uns[

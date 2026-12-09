@@ -190,7 +190,10 @@ software
 *.sqlite
 
 misc
-/docs/tutorials/data/
+/docs/tutorials/data/*
+!/docs/tutorials/data/variant_annotation/
+/docs/tutorials/data/variant_annotation/*
+!/docs/tutorials/data/variant_annotation/variants_vep_annotated_reduced.txt.gz
 *.code-workspace
 
 _build/*
