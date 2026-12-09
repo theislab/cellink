@@ -159,7 +159,6 @@ def test_skat_data_resolver_multiple_variants():
     the HiData branch referenced a nonexistent attribute. Both are
     fixed; this exercises all three data containers with both a single column name
     and a multi-column formula string for X."""
-    pytest.importorskip("limix_core", reason="Skat needs limix-core")
     from cellink.at.skat import Skat
 
     rng = np.random.default_rng(4)
@@ -192,7 +191,6 @@ def test_skat_data_resolver_multiple_variants():
 def test_skat_data_equals_raw_numpy():
     """Skat.run_test(data=...) must give the same result as the equivalent raw-numpy call,
     now that it goes through the same fetch_raw_slot resolver as GWAS/StructLMM."""
-    pytest.importorskip("limix_core", reason="Skat needs limix-core")
     from cellink.at.skat import Skat
 
     rng = np.random.default_rng(6)
@@ -209,7 +207,6 @@ def test_skat_data_equals_raw_numpy():
 
 def test_skat_hidata_defaults_to_group_level():
     """Skat's variants are group-level; a HiData resolves against `.G` without target_level="group"."""
-    pytest.importorskip("limix_core", reason="Skat needs limix-core")
     from cellink.at.skat import Skat
 
     rng = np.random.default_rng(7)
@@ -297,23 +294,6 @@ def _block_module(monkeypatch, name):
     monkeypatch.setitem(sys.modules, name, None)
     for mod_name in [m for m in sys.modules if m.startswith(f"{name}.")]:
         monkeypatch.setitem(sys.modules, mod_name, None)
-
-
-def test_skat_missing_limix_core_raises_helpful_error(monkeypatch):
-    _block_module(monkeypatch, "limix_core")
-    from cellink.at.skat import _skat_test
-
-    with pytest.raises(ImportError, match="pip install limix-core"):
-        _skat_test(np.zeros(5), np.zeros((5, 1)))
-
-
-def test_structlmm_missing_limix_core_raises_helpful_error(monkeypatch, hd):
-    hd.G.obs["gpc1"] = np.random.default_rng(5).standard_normal(hd.G.n_obs)
-    s = StructLMM(y="phenotype", E="gpc1", F="age", data=hd, target_level="group")
-
-    _block_module(monkeypatch, "limix_core")
-    with pytest.raises(ImportError, match="pip install limix-core"):
-        s.interaction_test(hd)
 
 
 def test_base_model_run_smoke():

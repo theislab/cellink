@@ -42,16 +42,27 @@ and this project adheres to [Semantic Versioning][].
 - `Skat` and `StructLMM` p-values no longer need `chiscore` (conda only): they come from Imhof's integral, compiled
   with numba, and below 1e-8 from a saddlepoint approximation scaled to meet Imhof's value at 1e-8. Davies' method in `chiscore` returned p-values more
   than 1e10 times too small below 1e-8, and up to 0.12 off above 0.5. `numba` is now a declared dependency.
+- `Skat` and `StructLMM` fit their null model with cellink's own REML code, derived from `limix-core` 1.0.2
+  (Apache License 2.0; Lippert, Horta, Stegle, Casale), instead of `limix-core`. It fits one trait, profiles the
+  noise variance and searches the variance ratio on a grid before refining, so it does not stop early or in the
+  worse of two REML minima, as `limix-core`'s optimizer sometimes did. A StructLMM variant takes 1.3 / 2.1 / 5.8 ms
+  instead of 8.3 / 8.9 / 14.5 ms at n = 1,000 / 5,000 / 20,000. `_skat_test(..., return_info=True)` returns a dict
+  with the variances `s2r` and `s2n` and the REML value `LML`, instead of `limix-core`'s optimizer output.
 
 ### Fixed
 
-- The `at` and `rvat` extras install `six` and `setuptools<82`, which `limix-core` imports without declaring, and `at` requires `formulaic>=1.2.2`, the first version that parses backtick-quoted names inside function calls.
+- The `at` extra requires `formulaic>=1.2.2`, the first version that parses backtick-quoted names inside function calls.
 
 - `Skat` counts the minor allele of each variant before applying the minor allele count threshold, the collapsed
   burden and the Beta(MAF; 1, 25) weights. Before, it used the frequency of the counted allele, so a variant whose
   counted allele was the common one got a weight near 0, and recoding a variant as `2 - x` changed the p-value.
 
 ### Removed
+
+- `limix-core` from the `at` and `rvat` extras, with `six` and `setuptools<82`, which it imported without declaring.
+  It is now in the `test` extra, to compare cellink's null model against.
+- The patch of `scipy.__getattr__` that `import cellink` applied for `limix-core`. It made `scipy.signal`, `scipy.io`
+  and `scipy.datasets` raise `AttributeError` in every program that imported cellink.
 
 - The `formula_resolver` tutorial, which used the array interface that this release removes.
 

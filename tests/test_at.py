@@ -1,4 +1,3 @@
-import importlib.util
 import logging
 
 import numpy as np
@@ -114,7 +113,6 @@ def test_burden_testing():
 
 
 def test_skat_testing():
-    pytest.importorskip("limix_core", reason="Skat needs limix-core")
     from cellink.at.skat import Skat
 
     N = 10000  # number of individuals
@@ -142,7 +140,6 @@ def test_skat_testing():
 
 
 def test_acat_testing():
-    pytest.importorskip("limix_core", reason="Skat needs limix-core")
     from cellink.at.skat import Skat
 
     N = 10000  # number of individuals
@@ -225,7 +222,6 @@ def test_skat_covariate_removes_confounding():
     confounding by construction. Omitting the covariate must find it; passing it as `F`
     must not.
     """
-    pytest.importorskip("limix_core", reason="Skat needs limix-core")
     from cellink.at.skat import Skat
 
     skat = Skat(min_threshold=10)
@@ -246,7 +242,6 @@ def test_skat_covariate_removes_confounding():
 
 def test_skat_covariate_improves_power():
     """Adjusting for an independent covariate removes noise, so a real signal gets easier to see."""
-    pytest.importorskip("limix_core", reason="Skat needs limix-core")
     from cellink.at.skat import Skat
 
     skat = Skat(min_threshold=10)
@@ -304,7 +299,6 @@ def _structlmm_hidata(seed=0, n_groups=40, n_snps=4):
 
 def test_structlmm_cell_level_resolves_e_from_formula():
     """E is a formula like any other slot: a one-hot of the cell state, resolved at cell level."""
-    pytest.importorskip("limix_core", reason="StructLMM needs limix-core")
     from cellink.at.structlmm import StructLMM
 
     dd = _structlmm_hidata()
@@ -321,7 +315,6 @@ def test_structlmm_cell_level_resolves_e_from_formula():
 
 def test_structlmm_broadcasts_donor_variants_to_cells():
     """Donor-level variants are expanded to cells exactly as `crepeat()` would."""
-    pytest.importorskip("limix_core", reason="StructLMM needs limix-core")
 
     from cellink.at.resolver import get_model_matrix
     from cellink.at.structlmm import StructLMM
@@ -341,7 +334,6 @@ def test_structlmm_broadcasts_donor_variants_to_cells():
 
 def test_structlmm_donor_level_with_anndata():
     """A plain AnnData needs no target_level, and E can be a donor covariate."""
-    pytest.importorskip("limix_core", reason="StructLMM needs limix-core")
     from cellink.at.structlmm import StructLMM
 
     rng = np.random.default_rng(2)
@@ -357,7 +349,6 @@ def test_structlmm_donor_level_with_anndata():
 
 def test_structlmm_rejects_arrays():
     """Arrays are no longer accepted, and the error says what to pass instead."""
-    pytest.importorskip("limix_core", reason="StructLMM needs limix-core")
     from cellink.at.structlmm import StructLMM
 
     rng = np.random.default_rng(3)
@@ -411,7 +402,6 @@ def test_gwas_rejects_mismatched_observations():
 
 def test_structlmm_realigns_reordered_observations():
     """Same guarantee for StructLMM, whose variants may also be broadcast to cells."""
-    pytest.importorskip("limix_core", reason="StructLMM needs limix-core")
     from cellink.at.structlmm import StructLMM
 
     rng = np.random.default_rng(2)
@@ -449,6 +439,9 @@ def test_models_accept_sparse_x():
     Regression: all three models called `ensure_float64_array` straight on `.X` and died
     with `ValueError: setting an array element with a sequence`.
     """
+    from cellink.at.skat import Skat
+    from cellink.at.structlmm import StructLMM
+
     sparse_a, dense_a = _sparse_and_dense_anndata()
 
     gwas_sparse = GWAS(Y="pheno", data=sparse_a)
@@ -457,21 +450,14 @@ def test_models_accept_sparse_x():
     gwas_dense.test_association(dense_a)
     np.testing.assert_allclose(gwas_sparse.getPv(), gwas_dense.getPv())
 
-    if importlib.util.find_spec("limix_core") is not None:
-        from cellink.at.skat import Skat
-
-        np.testing.assert_allclose(
-            Skat(min_threshold=1).run_test(Y="pheno", data=sparse_a),
-            Skat(min_threshold=1).run_test(Y="pheno", data=dense_a),
-        )
-
-    if importlib.util.find_spec("limix_core") is not None:
-        from cellink.at.structlmm import StructLMM
-
-        np.testing.assert_allclose(
-            StructLMM(y="pheno", E="env", data=sparse_a).interaction_test(sparse_a),
-            StructLMM(y="pheno", E="env", data=dense_a).interaction_test(dense_a),
-        )
+    np.testing.assert_allclose(
+        Skat(min_threshold=1).run_test(Y="pheno", data=sparse_a),
+        Skat(min_threshold=1).run_test(Y="pheno", data=dense_a),
+    )
+    np.testing.assert_allclose(
+        StructLMM(y="pheno", E="env", data=sparse_a).interaction_test(sparse_a),
+        StructLMM(y="pheno", E="env", data=dense_a).interaction_test(dense_a),
+    )
 
 
 def test_gwas_accepts_dask_x():
@@ -532,7 +518,6 @@ def test_acat_drops_weights_of_nan_pvalues_and_normalises():
 
 def test_skat_does_not_depend_on_which_allele_is_counted():
     """Weights and the low-count burden use the minor allele, so recoding a variant as 2 - x keeps the p-value."""
-    pytest.importorskip("limix_core", reason="Skat needs limix-core")
     from cellink.at.skat import Skat
 
     rng = np.random.default_rng(0)

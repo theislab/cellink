@@ -61,10 +61,6 @@ dependencies = [
 optional-dependencies.at = [
   # 1.2.2 parses backtick-quoted names inside function calls, such as group_mean(`HLA-A`)
   "formulaic>=1.2.2",
-  "limix-core>=1.0.2",
-  # limix-core imports six and pkg_resources without declaring them
-  "setuptools>=70,<82",
-  "six>=1.16",
 ]
 optional-dependencies.datasets = [
   "bio2zarr[all]>=0.2",
@@ -119,11 +115,7 @@ optional-dependencies.pgen = [
 ]
 
 optional-dependencies.rvat = [
-  "limix-core>=1.0.2",
   "pybiomart>=0.2",
-  # limix-core imports six and pkg_resources without declaring them
-  "setuptools>=70,<82",
-  "six>=1.16",
 ]
 optional-dependencies.saigeqtl = [
   # not available via pip; cellink.tl.external.run_saigeqtl shells out to
@@ -170,7 +162,12 @@ optional-dependencies.tensorqtl = [
 ]
 optional-dependencies.test = [
   "coverage>=7.6.10",
+  # tests/test_null_model.py compares cellink's REML null model with limix-core, which it is derived from.
+  # limix-core imports six and pkg_resources without declaring them.
+  "limix-core>=1.0.2",
   "pytest>=8.3",
+  "setuptools>=70,<82",
+  "six>=1.16",
 ]
 # https://docs.pypi.org/project_metadata/#project-urls
 urls.Documentation = "https://cellink-docs.readthedocs.io/"
