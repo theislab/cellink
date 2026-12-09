@@ -5,6 +5,7 @@
 :maxdepth: 1
 
 hidata_basics
+hidata_association_tests_onek1k_b_cell_trajectory
 pseudobulk_eqtl
 pseudobulk_eqtl_jaxqtl_tensorqtl
 explore_annotations
