@@ -33,7 +33,7 @@
 # the eQTL explains the risk signal. It also found that 333 of 1,988 B-cell eQTLs it tested
 # change along a naive-to-memory trajectory. We build such a trajectory, put one row per
 # donor and trajectory bin into the subgroup level, and test the eQTL in each bin with
-# `GWAS` and across bins with `StructLMM`.
+# `GWAS`, the whole window in each bin with `Skat`, and the change across bins with `StructLMM`.
 
 # %% [markdown]
 # ## Load
@@ -58,7 +58,7 @@ import pandas as pd
 import scanpy as sc
 
 from cellink import HiData
-from cellink.at import GWAS, StructLMM, get_model_matrix
+from cellink.at import GWAS, Skat, StructLMM, get_model_matrix
 from cellink.resources import get_onek1k
 
 logging.getLogger().setLevel(logging.WARNING)  # StructLMM's optimizer logs one line per variant
@@ -369,15 +369,24 @@ fig.tight_layout()
 # 11 ms per variant for the 519 variants above. The mixed model uses the
 # repeated rows per donor and the order of the bins, so it can be more powerful; StructLMM is
 # the faster choice when you test many variants, genes or environments.
+
+# %% [markdown]
+# ## `Skat`: all variants of the window together
 #
-# ## `Skat`
-#
-# `Skat` takes the same inputs and tests a set of variants together. For one trajectory bin,
-# for example:
-#
-# ```python
-# from cellink.at import Skat
-#
-# hd_bin = hd_traj.filter_subgroups("traj_bin == 'T1'")
-# Skat(a=1, b=25).run_test(Y="FCRL3", F="crepeat(sex) + crepeat(age)", data=hd_bin, target_level="subgroup")
-# ```
+# `GWAS` tests one variant at a time. `Skat` tests whether a set of variants together
+# explains the phenotype, here all variants of the window, in each trajectory bin. It takes the
+# same inputs as `GWAS`, including the covariates `F`. Each variant is weighted by the Beta(1, 25)
+# density at its minor allele frequency, so rare variants weigh more, and variants with a minor
+# allele count below 10 are summed into one burden.
+
+# %%
+per_bin["p_skat"] = [
+    Skat().run_test(
+        Y="FCRL3",
+        F="crepeat(sex) + crepeat(age)",
+        data=hd_traj.filter_subgroups(f"traj_bin == '{b}'"),
+        target_level="subgroup",
+    )
+    for b in BINS
+]
+per_bin[["n_donors", "p", "p_skat"]]
