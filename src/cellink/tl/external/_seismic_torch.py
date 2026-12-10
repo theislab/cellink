@@ -1,5 +1,6 @@
 import logging
 import time
+from numbers import Integral
 from pathlib import Path
 from typing import Literal
 
@@ -313,6 +314,11 @@ def _adata_to_sparse_csr_tensor(adata: AnnData, layer: str | None, dtype=torch.f
     )
 
 
+def _score_expression(adata: AnnData, mask: torch.Tensor) -> torch.Tensor:
+    expression = _adata_to_sparse_csr_tensor(adata, None).to(mask.device)
+    return SparseScore(expression)(mask)
+
+
 def run_seismic_torch(
     adata: AnnData,
     magma_file: str | Path,
@@ -326,6 +332,8 @@ def run_seismic_torch(
     device: str = "cpu",
     prefix: str | None = None,
     save_results: bool = True,
+    *,
+    gene_block_size: int | None = None,
 ) -> pd.DataFrame:
     """Run the sparse-torch Seismic backend end to end.
 
@@ -353,6 +361,10 @@ def run_seismic_torch(
     device : str, default "cpu"
         torch device. Sparse ops here are CPU-friendly; only use "cuda" for
         very large atlases where a GPU is free.
+    gene_block_size : int, optional
+        Maximum genes per specificity calculation. Smaller blocks reduce peak
+        memory at the cost of extra slicing. By default all genes are scored
+        together. Normalization and the final regression use the full data.
     prefix : str, optional
         If given and ``save_results``, associations are written to
         ``{prefix}_associations.tsv``.
@@ -362,6 +374,10 @@ def run_seismic_torch(
     pd.DataFrame
         Columns: ``cell_type``, ``pvalue``, ``beta``, ``se``, ``FDR``.
     """
+    if gene_block_size is not None and (
+        isinstance(gene_block_size, bool) or not isinstance(gene_block_size, Integral) or gene_block_size <= 0
+    ):
+        raise ValueError("gene_block_size must be a positive integer or None")
     if cell_type_col not in adata.obs.columns:
         raise ValueError(f"Cell type column '{cell_type_col}' not found in adata.obs")
     if species == "mouse":
@@ -375,18 +391,21 @@ def run_seismic_torch(
         adata, "seismic", min_genes, min_cells, cells=adata.obs[cell_type_col].notna().to_numpy(), layer=layer
     )
 
-    logger.info(f"run_seismic_torch: building sparse tensor ({adata.n_obs:,} cells x {adata.n_vars:,} genes)")
-    Et = _adata_to_sparse_csr_tensor(adata, None).to(device)
-
     cell_types = sorted(adata.obs[cell_type_col].astype(str).unique())
     ct_codes = adata.obs[cell_type_col].astype(str).map({ct: i for i, ct in enumerate(cell_types)}).values
     mask = torch.zeros((adata.n_obs, len(cell_types)), dtype=torch.float32, device=device)
     mask[torch.arange(adata.n_obs), torch.tensor(ct_codes, dtype=torch.long)] = 1.0
 
     logger.info(f"run_seismic_torch: computing specificity scores for {len(cell_types)} cell types")
-    score_module = SparseScore(Et)
     with torch.no_grad():
-        scores = score_module(mask)  # [G, C]
+        if gene_block_size is None or gene_block_size >= adata.n_vars:
+            scores = _score_expression(adata, mask)
+        else:
+            # Specificity is computed independently for each gene across all cell types.
+            scores = mask.new_empty((adata.n_vars, len(cell_types)))
+            for start in range(0, adata.n_vars, gene_block_size):
+                block = slice(start, start + gene_block_size)
+                scores[block] = _score_expression(adata[:, block], mask)
 
     scores_df = pd.DataFrame(scores.cpu().numpy(), index=adata.var_names, columns=cell_types)
 
